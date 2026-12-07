@@ -19,13 +19,18 @@ storage:
 
 search:
   fts_tokenizer: "jieba"
-  vector_enabled: false          # Optional experimental sqlite-vec enhancement
+  # BM25 column weights: [title, tags, body]
+  bm25_weights: [5.0, 3.0, 1.0]
+  vector_enabled: false          # Optional experimental sqlite-vec enhancement (auto-fallbacks to FTS5)
   embedding_model: "Qwen3-Embedding-0.6B"
   ollama_base_url: "http://127.0.0.1:11434"
   rrf_k: 60
 
 mcp:
-  host: "127.0.0.1"              # Must remain loopback only
+  # Primary transport is "stdio" (zero open ports, compatible with 100% of MCP clients).
+  # Optional "http" (Streamable HTTP) enforces 127.0.0.1 + Origin 403 check + Bearer token.
+  transport: "stdio"             # stdio | http
+  host: "127.0.0.1"              # Rejected at startup if set to 0.0.0.0
   knowledge_port: 8765
   feedback_port: 8766
   allowed_origins:
@@ -41,5 +46,8 @@ schedule:
 
 feedback:
   draft_ttl_days: 14
+  # Safety default: MCP proposals always enter "draft" first; set true only to allow local git-commit auto-promotion
+  auto_activate_on_verified_commit: false
+  allowed_repo_roots: []
   protected_skills:
     - "plan-first-workflow"
