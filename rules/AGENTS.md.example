@@ -1,0 +1,17 @@
+# mnemos Persistent Memory Rules (Anti-Compaction Template)
+# Copy or merge this snippet into your workspace root AGENTS.md / CLAUDE.md / .cursorrules.
+# Because root rule files are re-injected every turn, these rules survive /compact context compaction.
+
+## Memory & Knowledge Workflow (mnemos MCP)
+
+1. **Before Starting Non-Trivial Work (Recall)**:
+   - Follow `skills/memory-recall/SKILL.md`: call `knowledge.search` to check existing pitfalls, architectural decisions, and workflows.
+   - Call `knowledge.read(card_id)` on relevant hits so the server automatically logs `recall_events`.
+
+2. **After Solving a Real Problem (Feedback)**:
+   - Follow `skills/memory-feedback/SKILL.md`: only record reusable `pitfall`, `architecture`, `workflow`, or `preference` knowledge with concrete `provenance`. Never record chatter or raw secrets.
+   - **Mandatory 2-Step Deduplication**: always call `feedback.check_similar(summary, card_type)` first, review the returned Top-3 existing cards, and choose `NOOP`, `UPDATE`, `SUPERSEDE`, or `ADD` before calling `feedback.propose_card`.
+   - All proposals land safely in `.mnemos-drafts/` and never directly overwrite the user's vault.
+
+3. **Explicit Outcome Reporting**:
+   - When a recalled card clearly helped pass verification or caused a failure, call `feedback.report_outcome(recall_id, outcome, evidence)` with concrete evidence.

@@ -2,87 +2,213 @@
 
 # 🧠 mnemos
 
-**面向所有 AI Agent 的本地文件原生、MCP 优先长期记忆与自我进化知识底座**
-
-*Host-Agnostic, File-Native, MCP-First Memory & Self-Evolving Knowledge Hub for ALL AI Agents*
-
-**简体中文** | [English](README_EN.md)
+**让你的 AI 真正记住踩过的坑——本地优先、跨工具通用的长期记忆与自进化知识库**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](pyproject.toml)
-[![Protocol: MCP](https://img.shields.io/badge/Protocol-MCP-8B5CF6.svg)](docs/security-and-mcp.md)
-[![Host-Agnostic](https://img.shields.io/badge/Agents-Universal-10B981.svg)](docs/architecture.md)
+[![Protocol: MCP](https://img.shields.io/badge/Protocol-MCP-8B5CF6.svg)](#mcp-工具参考)
+
+[为什么做](#为什么做-mnemos) · [架构与流程](#整体架构与运行机制) · [算法与论文映射](#核心模块与算法映射) · [详细使用指南](#详细使用指南) · [MCP 工具参考](#mcp-工具参考) · [路线图](#路线图)
 
 </div>
 
-> [!NOTE]
-> **当前处于 Stage 0（架构与工程规范已定稿）**：完整契约、SQLite DDL 与安全规范见 [docs/technical-specification.zh-CN.md](docs/technical-specification.zh-CN.md)，即将进入 Stage 1 编码实现。
+---
+
+## 为什么做 mnemos？
+
+在搭建自己的个人知识库时，我反复遇到同一个痛点：**AI 实在太容易忘事了**——昨天刚踩过的坑、敲定的工程规范，换个新会话或者触发一次 `/compact` 上下文压缩，它转头又犯一模一样的错。
+
+恰巧这段时间在研究 **AgentScope** 和 **LangGraph**；另外我平时订阅了太多 AI 前沿邮件没时间逐封看，就自己写了一个**邮件分析 Agent** 每天帮我筛出必读前沿。日报里推的两篇研究让我瞬间理清了思路：
+
+- **MemRSI**：记忆不能只是无序文本，而要具备**结构化记忆、来源证据和可验证操作**，每次变更都要在跨会话回归题上同时检验**新收益**与**旧题不退步**；
+- **Self-Rewriting Weights**：直接改模型权重虽然能跨会话生效，但**副作用极难隔离、难以回滚**。
+
+于是有了 `mnemos`：**不训权重、不另起割裂目录**，用「**Skill 编排 → 单进程 MCP 记忆底座 → LangGraph 后台回归评测 → 按你原目录结构路由合入与 Git 回滚 → 自动导航总览与一键脱敏展示**」让所有 AI 工具共用一套越用越准、越用越厚的个人知识库。
 
 ---
 
-## ✨ 这是什么项目？
+## 整体架构与运行机制
 
-`mnemos` 是一个**完全宿主无关、零数据库锁定**的本地记忆与知识反哺中枢。它把你现有的 Markdown / Obsidian 笔记与经过验证的 AI 协作经验整合为统一的长期记忆层，让 **Claude Code、Cursor、Codex、Windsurf、Cline、Antigravity、LangGraph、AgentScope 或任意自研 Agent** 都能通过标准 **MCP + `SKILL.md`** 共用同一份记忆：
+为避免把静态分层、门控流程与调用顺序混在一张图里，`mnemos` 用 **3 张专用图** 分别表达系统边界、数据决策与运行时序：
 
-- **原知识库绝对只读、零重构**：通过白名单挂载你现有的 Markdown / Obsidian 笔记，不改目录、不写脏文件。
-- **核心读写零额外 LLM API Key**：思考与总结由你的宿主 AI 完成，`mnemos` 内核只做毫秒级的确定性检索、脱敏、防投毒门控与 Git 原子提交。
-- **双 Agent 解耦**：`knowledge_agent` 专注只读增量扫描与混合检索；`feedback_agent` 专注受控反哺编译、双时态演进与防投毒隔离（默认写入 `draft`，14 天 TTL，核验或 `mnemos keep` 后转 `active`）。
-- **持续自我强化（Stage 3）**：通过宿主无关的经验轨迹池与人工审批门控，持续沉淀并优化通用 `SKILL.md`。
-
----
-
-## 🏗️ 整体 5 层架构
+### 1. 系统架构图（静态分层 · 进程边界 · 存储权限）
 
 <p align="center">
-  <img src="docs/assets/architecture.svg" alt="mnemos 5-layer architecture" width="100%" />
+  <img src="docs/assets/system-architecture.svg" alt="mnemos 系统架构图" width="100%" />
 </p>
 
-> 算法与机制参考自 **A-MEM**、**Zep / Graphiti**、**LLM-Wiki**、**WiCER**、**SIGIR 2009 RRF**、**OWASP ASI06** 与 **AgentScope Eval**，详细选型边界与论文出处见 [docs/algorithms-and-papers.md](docs/algorithms-and-papers.md)。
+### 2. 核心数据与门控流程图（去噪暂存 + MemRSI 回归合入原库）
+
+<p align="center">
+  <img src="docs/assets/workflow.svg" alt="mnemos 核心流程图" width="100%" />
+</p>
+
+### 3. 端到端运行时序图（召回 → 暂存沉淀 → 回归门控合入原库）
+
+<p align="center">
+  <img src="docs/assets/sequence.svg" alt="mnemos 运行时序图" width="100%" />
+</p>
+
+整个系统分 **4 层**，职责边界清晰：
+
+1. **宿主 AI Agent 层**：你正在使用的任意客户端（Claude Code / Cursor / Codex / Antigravity / Windsurf / Cline / LangGraph / AgentScope / 自研 Agent）。
+2. **Skill 编排与抗压缩规则层（位于 MCP 之前）**：MCP 只暴露原子工具，真正负责编排“**什么时候调、按什么顺序调**”的是前置 **Skill（`SKILL.md`）**：
+   - [`skills/memory-recall/SKILL.md`](skills/memory-recall/SKILL.md)：动工前编排调用 `knowledge.search` → `knowledge.read` 召回相关经验；
+   - [`skills/memory-feedback/SKILL.md`](skills/memory-feedback/SKILL.md)：沉淀经验时先调 `feedback.check_similar` 查重判冲突，再调 `feedback.propose_card` 写入暂存草稿；
+   - 根目录 `AGENTS.md` / `CLAUDE.md` / `.cursorrules`（模板见 [`rules/AGENTS.md.example`](rules/AGENTS.md.example)）：每轮由客户端原样重注，防止对话 `/compact` 压缩后忘记调用 Skill。
+3. **前后台双进程服务层**：
+   - **前台单进程 MCP 底座（`mnemos serve`）**：单进程暴露 `knowledge.*` 与 `feedback.*`（可选 `--readonly` 严格只读），内部通过 `StoragePort` 路径沙箱**严禁 AI 直接裸写原 Vault**，彻底消除多进程 SQLite 写锁竞争（统一 `WAL + busy_timeout=5000 + BEGIN IMMEDIATE`）。
+   - **后台进化与视图服务（`mnemos evolve` / `export`）**：统一采用 **LangGraph** 4 节点状态图（`Score → Reflect → Harness Eval → Git Gate`）编排，**AgentScope (`GeneralEvaluator`)** 作为可插拔 `EvaluatorPort` 评测插件；执行器在 `config.yaml` 中可配置为 `api`（默认，兼容任意 OpenAI 协议或本地 Ollama）或 `cli_agent`（可选，自动检测本机 `claude -p` / `codex` 无头 CLI 子进程执行，照顾暂无 API Key 的用户）。
+4. **磁盘三区物理隔离 + 逻辑视图解耦**：
+   - **区 1 · 用户原 Vault 目录树（SSOT · Git 保护）**：AI 禁止直接裸写；只有通过 **`mnemos keep`**（预览 Diff）或**后台 MemRSI 回归门控**的高质量卡片，才按你的**原目录路由规则**原生合入（新建笔记或非破坏性追加区块），每次合入自动 `filelock` Git 提交，随时一键 `git revert`。
+   - **区 2 · `.mnemos-drafts/`（暂存草稿隔离区 · 14 天 TTL）**：承接所有未验证提议（附带目标原目录路由），绝不污染你的正式目录树；超 14 天未转正自动清理。
+   - **区 3 · `.mnemos-state/`（纯本地盘可重建索引）**：存 `state.db`（WAL / FTS5 / Vec / Q-value）与自动收割的 `benchmarks/cases.jsonl`，严格遵循「先写原库文件 → Git 提交 → 更索引」顺序，索引随时可重建。
+   - **防目录熵增与对外展示**：每次扫描/进化自动生成多维总览导航页（**Auto-MOC `_INDEX.md`**），且底层靠 `card_id` + SHA-256 追踪（随时重排目录零丢失）；通过 `mnemos export --public` 按 `visibility: public` 过滤并二次脱敏，一键导出干净的公开静态知识库给别人展示。
 
 ---
 
-## 🚀 快速上手
+## 核心模块与算法映射
 
-### 1. 安装与索引构建
+每个核心环节具体用了什么算法/论文、解决什么问题：
+
+| 所在环节 | 使用的算法 / 机制 | 参考来源 | 解决什么问题 |
+| :--- | :--- | :--- | :--- |
+| **初筛检索（Stage 1）** | `jieba` 预分词 + SQLite FTS5 加权 BM25（`title 5x / tags 3x / body 1x`）+ 可选本地 Ollama（`Qwen3-Embedding-0.6B` / `BGE-M3`）+ **RRF 倒数排名融合** | SIGIR 2009 RRF | 解决 SQLite 原生中文分词失效，并支持同义改写召回（无 Ollama 时自动降级纯 FTS5） |
+| **效用重排（Stage 2）** | **两阶段效用重排 + EMA Q-value 更新**：$Q_{\text{new}} = 0.8 Q_{\text{old}} + 0.2 r$，重排加成 $\text{clip}(0.3 Q, \pm 30\%)$ | **MemRL** | 让实战反复管用的卡片靠前、误导过的卡片降权，同时封顶 `±30%` 防止老高分卡霸榜 |
+| **强因果打分归因** | 仅对实际 `read` 过的卡片记分：人工 `±1.0`、显式验证 `±0.6`、被推翻 `-1.0`、被新卡引用 `+0.5` | Credit Assignment 实证规范 | 杜绝“时间窗猜关联”带来的打分噪声，保证每条分数都有明确因果证据 |
+| **写入准入与防投毒** | **五维准入过滤**（核心为内容类型先验：仅收 `pitfall` / `architecture` / `preference` / `workflow`）+ 脱敏防注入 | **A-MAC** (`arXiv:2603.04549`) + **OWASP ASI06** | 把闲聊碎片、临时报错日志、密钥与 Prompt Injection 直接挡在门外 |
+| **语义判重与冲突消解** | **两步 `check_similar` + 四态决策**（`NOOP` / `UPDATE` / `SUPERSEDE` / `ADD`），由大模型做语义裁判 | **Mem0** (`arXiv:2504.19413`) | 防止重复堆砌同义卡片与新旧结论打架，不拿关键词硬充语义理解 |
+| **知识演化与关联** | **双时态失效标记**（`valid_from` / `valid_to`）+ 自动标签与双向 `[[wikilink]]` 互链 | **Zep / Graphiti** + **A-MEM** | 旧结论被推翻后保留历史可追溯，但默认检索自动屏蔽，防止负迁移 |
+| **跨会话回归评测** | **自动收割（Auto-Harvest）** + 回归题集 A/B 对照：每次 `rate -1` / 推翻旧卡自动沉淀用例至 `benchmarks/cases.jsonl`，校验 **新题有增益** 且 **老题零退步**（可选对接 `AgentScope GeneralEvaluator`） | **MemRSI** (`arXiv:2611.36706`) | 解决回归题冷启动问题，避免“修好一个新坑却把以前答对的老问题改坏” |
+| **副作用隔离与原库保护** | 14 天 TTL `.mnemos-drafts/` 暂存隔离 + 按原目录路由合入 + `filelock` Git 原子提交 + 一键 `git revert` | **Self-Rewriting Weights** 工程启示 | 既原生丰富你的目录树，又把副作用锁死在版本控制内，随时无损回滚 |
+| **防目录熵增与公开展示** | 基于元数据自动生成 **Auto-MOC (`_INDEX.md`)** + `card_id`/SHA-256 路径解耦 + `mnemos export --public` 脱敏导出 | PKM 物理/逻辑视图解耦 | 目录再怎么迭代也不乱、一眼看清全貌，并可一键安全展示给他人 |
+
+---
+
+## 详细使用指南
+
+> 当前处于 **Stage 0（架构与接口定稿）**，以下命令与配置为 Stage 1–2 目标接口规范。
+
+### Step 1：安装与配置 `config.yaml`
+
 ```bash
 git clone https://github.com/Dorabighead/mnemos.git
 cd mnemos
-uv sync                               # 或: pip install -e .
-cp config.example.yaml config.yaml    # 填写你的白名单 vault_root 与纯本地 state_dir
-
-mnemos doctor                         # 校验 WAL 纯本地盘、白名单与 jieba 分词
-mnemos scan                           # SHA-256 增量扫描并构建 FTS5 索引
-mnemos recall "fts5"                  # 终端验证召回
+uv sync                              # 或: pip install -e .
+cp config.example.yaml config.yaml
 ```
 
-### 2. 任意 AI Agent 接入 MCP（默认 `stdio`，零开放端口）
+编辑 `config.yaml`（完整模板见 [`config.example.yaml`](config.example.yaml)；**注意：`state_dir` 必须在纯本地磁盘，切勿放入 OneDrive / iCloud / Dropbox 等网盘目录**）：
+
+```yaml
+vault:
+  root: "/path/to/your/obsidian-vault"      # 你的原知识库（需初始化 Git 保护，禁止 AI 裸写）
+  allowlist: ["01-Projects", "02-Notes"]    # 检索与路由白名单目录
+  auto_moc_file: "_INDEX.md"                # 自动生成的全局多维导航总览页
+  routing:                                  # 门控转正后的原目录路由规则
+    pitfall: "02-Notes/Troubleshooting"
+    architecture: "01-Projects/Architecture"
+    workflow: "02-Notes/Workflows"
+    preference: "02-Notes/Preferences"
+
+drafts_dir: "/local/disk/.mnemos-drafts"    # 暂存草稿隔离区（14 天 TTL）
+draft_ttl_days: 14
+
+state_dir: "/local/disk/.mnemos-state"      # 纯本地盘：state.db (WAL) + benchmarks/cases.jsonl
+
+embedding:                                  # 可选：没装 Ollama 会自动降级纯 FTS5
+  provider: "ollama"
+  model: "qwen3-embedding:0.6b"             # 或 bge-m3
+
+evolution_service:                          # 后台 LangGraph 反思与跨会话回归评测服务
+  executor: "api"                           # api（默认）| cli_agent（可选：自动检测 claude -p / codex）
+  base_url: "https://api.deepseek.com/v1"   # executor=api 时生效，兼容任意 OpenAI 协议或本地 Ollama
+  model: "deepseek-chat"
+  api_key_env: "MNEMOS_LLM_API_KEY"
+  evaluator: "builtin"                      # builtin（默认）| agentscope（可选 EvaluatorPort 插件）
+```
+
+### Step 2：环境体检与首次建索引
+
+```bash
+mnemos doctor          # 检查纯本地 WAL、Git 保护、白名单路径、jieba 分词与可选 Ollama 状态
+mnemos scan            # SHA-256 增量扫描、构建索引并刷新 _INDEX.md 总览导航
+mnemos recall "fts5"   # 终端实测两阶段召回效果
+```
+
+### Step 3：挂载 MCP 服务到你的 AI 客户端
+
+在 **Claude Code / Cursor / Antigravity / Windsurf** 的 MCP 配置文件中添加以下**单进程配置**（默认走 `stdio`，不开放网络端口；如需严格只读，加 `"--readonly"` 参数即可）：
+
 ```json
 {
   "mcpServers": {
-    "mnemos-knowledge": { "command": "mnemos", "args": ["serve", "knowledge"] },
-    "mnemos-feedback":  { "command": "mnemos", "args": ["serve", "feedback"] }
+    "mnemos": { "command": "mnemos", "args": ["serve"] }
   }
 }
 ```
 
-将 [`skills/memory-recall/SKILL.md`](skills/memory-recall/SKILL.md) 与 [`skills/memory-feedback/SKILL.md`](skills/memory-feedback/SKILL.md) 放入你的 AI 工具技能目录（或系统提示词），即可实现“**动工前先召回 → 验证通过后反哺 `draft` → `mnemos keep` 转正共享**”的跨工具闭环。
+### Step 4：挂载前置 Skill 与抗压缩规则
+
+让你的 AI 知道**什么时候、按什么顺序调用 MCP**，且不怕 `/compact` 压缩失忆：
+
+1. **挂载 Skills**：将仓库内的 `skills/memory-recall` 与 `skills/memory-feedback` 复制（或软链）到你的 AI 工具技能目录（如 `.claude/skills/`、`.agent/skills/` 等）；
+2. **挂载抗压缩规则**：将 [`rules/AGENTS.md.example`](rules/AGENTS.md.example) 合并到你工作区的根目录规则文件（`AGENTS.md` / `CLAUDE.md` / `.cursorrules`）。
+
+### Step 5：日常管理、后台进化与公开展示
+
+#### 日常 CLI 管理
+```bash
+mnemos drafts                  # 查看暂存区待确认草稿、目标路由目录与剩余过期天数
+mnemos keep <card_id>          # 预览 Diff 并按原目录路由合入原库 + 自动 Git 提交
+mnemos rate <card_id> +1       # 给卡片点赞 (+1) 或纠偏 (-1)，纠偏自动收割进回归题集
+mnemos gc                      # 清理超过 14 天未转正的过期草稿
+```
+
+#### 运行后台进化与跨会话回归评测服务
+```bash
+export MNEMOS_LLM_API_KEY="sk-..."
+
+# 手动跑一次完整反思 + 跨会话回归评测（新题有增益且老题零退步才合入原库）
+# 若 config.yaml 中配置 executor: cli_agent，则自动检测本机 claude / codex 无头 CLI 执行
+mnemos evolve --once
+
+# 以守护服务模式定时运行（例如每天凌晨 3 点自动体检知识库并刷新 _INDEX.md）
+mnemos evolve --daemon --cron "0 3 * * *"
+```
+
+#### 一键脱敏导出公开知识库（给别人展示）
+```bash
+mnemos export --public --out ./public-wiki   # 仅导出 visibility: public 笔记，二次脱敏 + 生成清晰导航
+```
 
 ---
 
-## 🧰 MCP 工具一览
+## MCP 工具参考
 
-| MCP 服务 | 工具 | 作用 |
-| :--- | :--- | :--- |
-| **Knowledge MCP** *(只读)* | `search` / `read` / `traverse` / `list` / `status` | `jieba + FTS5 BM25`（可选 `sqlite-vec` RRF 降级）检索、读取原文与 `[[wikilink]]` 跳转 |
-| **Feedback MCP** *(受控写)* | `propose_card` / `confirm_card` / `supersede_card` / `list_drafts` / `log_feedback` | 脱敏与防 ASI06 门控、双时态卡片提交、非破坏性覆盖与人工反馈记录 |
+| 命名空间 | 工具名 | 核心参数 | 作用 |
+| :--- | :--- | :--- | :--- |
+| **`knowledge.*`** *(只读)* | `search` | `query`, `card_types?`, `limit=5` | Stage 1 混合初筛 + Stage 2 `MemRL` Q-value 重排 |
+| | `read` | `card_id` | 读取卡片原文，返回 `recall_id` 并自动写入 `recall_events` |
+| | `related` | `card_id` | 查看 `A-MEM` 双向互链与 `Zep` 演进历史链 |
+| | `list_recent` | `limit=10` | 按时间列出近期活跃经验卡 |
+| | `stats` | — | 返回索引规模、草稿数、向量引擎状态（Ollama / FTS5） |
+| **`feedback.*`** *(受控写)* | `check_similar` | `summary`, `card_type` | 捞出 Top-3 相似旧卡，供大模型判别四态 |
+| | `propose_card` | `action`, `card_type`, `title`, `body`, `provenance`, `target_dir?` | 脱敏 + `A-MAC` 过滤后写入 `.mnemos-drafts/` |
+| | `report_outcome` | `recall_id`, `outcome`, `evidence` | 按强因果证据上报任务结果并更新 Q-value |
+| | `list_drafts` | — | 列出待审草稿、目标路由目录及剩余 TTL |
+| | `reflect_errors` | `limit=10` | 拉取高频 `Error Book` 聚类，供后台服务生成规则 Diff |
 
 ---
 
-## 📚 详细文档
+## 路线图
 
-- [完整 Agent 技术方案（简体中文）](docs/technical-specification.zh-CN.md) · [Technical Specification (English)](docs/technical-specification.md)
-- [架构与软件工程图](docs/architecture.md) · [算法与论文参考](docs/algorithms-and-papers.md) · [安全与 MCP 规范](docs/security-and-mcp.md) · [配置模板](config.example.yaml)
+- [ ] **Stage 1 · 前台 Skill + 单进程 MCP 底座**：三区隔离与原库路由合入（Git SSOT）、Auto-MOC `_INDEX.md`、`jieba + FTS5`、单进程 10 工具（`stdio` + `--readonly`）、前置 Skill + `AGENTS.md` 模板、脱敏/`A-MAC`/`check_similar`/14 天暂存隔离、`MemRL` 两阶段重排与 CLI
+- [ ] **Stage 2 · 后台 LangGraph 进化与回归评测服务**：本地 Ollama + `sqlite-vec` 混合检索、Auto-Harvest 自动收割 `benchmarks/cases.jsonl`、LangGraph 4 节点状态图 + `api / cli_agent` 双执行器适配、`Reflector` 规则 Diff 与门控合入
+- [ ] **Stage 3 · 视图展示与生态扩展**：`mnemos export --public` 一键脱敏公开站点导出、加固本地 HTTP 传输（`127.0.0.1` + `Origin 403` + Bearer Token）、`EvaluatorPort` 对接 `AgentScope GeneralEvaluator`
 
-## 📄 开源协议
+---
+
+## License
 
 [MIT](LICENSE) © 2026 Dorabighead

@@ -1,53 +1,40 @@
-# mnemos configuration template (copy to config.yaml; never commit config.yaml)
+# mnemos configuration template
+# Copy to config.yaml and adjust paths for your local machine.
 
-mount:
-  vault_root: "/path/to/your/markdown-vault"
-  readonly: true
-  # Explicit allowlist only: sensitive folders are never indexed unless listed here
-  include:
-    - "notes/**"
-    - "decisions/**"
-    - "projects/**/plans/*.md"
-  exclude:
-    - "**/.obsidian/**"
-    - "**/.git/**"
+vault:
+  # Your existing Obsidian / Markdown knowledge base (Git-protected; AI never writes directly)
+  root: "/path/to/your/obsidian-vault"
+  # Only directories in allowlist are indexed and eligible for gated routed promotion
+  allowlist:
+    - "01-Projects"
+    - "02-Notes"
+  # Auto-generated multi-dimensional navigation overview (Auto-MOC)
+  auto_moc_file: "_INDEX.md"
+  # Target directories inside your vault when drafts pass mnemos keep or MemRSI regression gate
+  routing:
+    pitfall: "02-Notes/Troubleshooting"
+    architecture: "01-Projects/Architecture"
+    workflow: "02-Notes/Workflows"
+    preference: "02-Notes/Preferences"
 
-storage:
-  # MUST be on a pure local disk (NOT OneDrive/Dropbox/network shares) for SQLite WAL safety
-  state_dir: "/path/to/local-disk/.mnemos-state"
-  compiled_wiki_repo: "/path/to/local-disk/mnemos-compiled-wiki"
+# Staging sandbox for unverified AI proposals (never pollutes your vault directly)
+drafts_dir: "/local/disk/.mnemos-drafts"
+draft_ttl_days: 14
 
-search:
-  fts_tokenizer: "jieba"
-  # BM25 column weights: [title, tags, body]
-  bm25_weights: [5.0, 3.0, 1.0]
-  vector_enabled: false          # Optional experimental sqlite-vec enhancement (auto-fallbacks to FTS5)
-  embedding_model: "Qwen3-Embedding-0.6B"
-  ollama_base_url: "http://127.0.0.1:11434"
-  rrf_k: 60
+# MUST reside on a pure local disk (NEVER OneDrive / iCloud / Dropbox) for SQLite WAL safety
+state_dir: "/local/disk/.mnemos-state"
 
-mcp:
-  # Primary transport is "stdio" (zero open ports, compatible with 100% of MCP clients).
-  # Optional "http" (Streamable HTTP) enforces 127.0.0.1 + Origin 403 check + Bearer token.
-  transport: "stdio"             # stdio | http
-  host: "127.0.0.1"              # Rejected at startup if set to 0.0.0.0
-  knowledge_port: 8765
-  feedback_port: 8766
-  allowed_origins:
-    - "http://127.0.0.1"
-    - "http://localhost"
-  bearer_token_env: "MNEMOS_MCP_TOKEN"
+# Optional local embeddings (automatically falls back to jieba + FTS5 if Ollama is unavailable)
+embedding:
+  provider: "ollama"
+  model: "qwen3-embedding:0.6b" # or "bge-m3"
 
-schedule:
-  # Adjust freely to personal workflow habits
-  vault_watcher: true            # Local NTFS/inotify watcher (set false on network/WSL2 mounts)
-  scan_cron: "0 */2 * * *"       # Periodic incremental SHA-256 fallback scan
-  maintenance_cron: "0 23 * * *" # 14-day draft TTL sweep & low-frequency maintenance ("" = manual only)
-
-feedback:
-  draft_ttl_days: 14
-  # Safety default: MCP proposals always enter "draft" first; set true only to allow local git-commit auto-promotion
-  auto_activate_on_verified_commit: false
-  allowed_repo_roots: []
-  protected_skills:
-    - "plan-first-workflow"
+# Background LangGraph reflection & MemRSI cross-session regression evaluation service
+evolution_service:
+  # "api" (default, OpenAI-compatible or local Ollama) | "cli_agent" (auto-detects claude -p / codex)
+  executor: "api"
+  base_url: "https://api.deepseek.com/v1"
+  model: "deepseek-chat"
+  api_key_env: "MNEMOS_LLM_API_KEY"
+  # "builtin" (default) | "agentscope" (optional EvaluatorPort plugin)
+  evaluator: "builtin"
