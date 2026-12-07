@@ -2,177 +2,195 @@
 
 # 🧠 mnemos
 
-**File-Native, MCP-First Memory & Feedback-Driven Knowledge Hub for All AI Coding Tools**
+**面向所有 AI Agent 的本地文件原生、MCP 优先长期记忆与自我进化知识底座**
 
-*面向所有 AI 编程工具的本地文件原生、MCP 优先记忆与对话反哺知识底座*
+*Host-Agnostic, File-Native, MCP-First Memory & Self-Evolving Knowledge Hub for ALL AI Agents*
 
-**English** | [简体中文](README_CN.md)
+**简体中文** | [English](README_EN.md)
 
-[30s Walkthrough](#how-it-works-in-30-seconds) · [Architecture](#architecture) · [Quick Start](#quick-start) · [MCP Tools](#mcp-tools--cli) · [Security](#security--storage-guarantees) · [Papers](#research-papers-algorithms--standards) · [FAQ](#faq) · [Contributing](#contributing)
+[核心原理](#一30-秒讲透两个核心疑问) · [5 层架构](#二完整-5-层架构图含全部论文算法与自我强化闭环) · [真实调用示例](#三端到端真实调用示例json-输入输出与磁盘变化) · [快速上手](#四快速上手支持任意-ai-agent) · [MCP 工具](#五mcp-工具与-cli-速查) · [论文与算法引用](#七引用的核心论文算法与安全规范) · [FAQ](#八常见问题-faq)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](pyproject.toml)
 [![Protocol: MCP](https://img.shields.io/badge/Protocol-MCP_(stdio_%7C_HTTP)-8B5CF6.svg)](docs/security-and-mcp.md)
-[![Architecture: Dual-Agent](https://img.shields.io/badge/Architecture-Dual--Agent-10B981.svg)](docs/architecture.md)
+[![Host-Agnostic](https://img.shields.io/badge/Agents-Universal_MCP_%2B_Skills-10B981.svg)](docs/architecture.md)
 [![Security: OWASP ASI06](https://img.shields.io/badge/Security-OWASP_ASI06_Aware-EF4444.svg)](docs/security-and-mcp.md)
 
 </div>
 
 > [!NOTE]
-> **Project Stage — Stage 0 (Architecture, Feasibility Audit & Technical Specs Complete)**: All MCP contracts, SQLite DDL, security invariants, and portable `SKILL.md` specifications are finalized. Implementation of `knowledge_agent` (Stage 1) and `feedback_agent` (Stage 2) is next—see the [Roadmap](#roadmap) and [Technical Specification](docs/technical-specification.md).
+> **当前里程碑 — Stage 0（架构、可行性审计与完整技术规范已定稿）**：全部 MCP 契约、SQLite WAL + FTS5 DDL、防投毒安全模型与通用 `SKILL.md` 已冻结，即将按 [完整 Agent 技术方案](docs/technical-specification.zh-CN.md) 推进 Stage 1–3 编码实现。
 
 ---
 
-## ✨ Why `mnemos`?
+## 一、30 秒讲透两个核心疑问
 
-AI coding assistants suffer from **cross-session and cross-tool amnesia**: a pitfall you solved yesterday in Cursor is forgotten today in Antigravity or Claude Code. Existing workarounds either lock your notes into an opaque vector database, force you to reorganize your Obsidian vault, or risk **persistent memory poisoning** (OWASP ASI06 / *MemoryTrap*).
+`mnemos`（取自希腊神话记忆女神 *Mnemosyne*）是一个**完全宿主无关（Host-Agnostic）**的本地记忆与知识进化引擎。无论你用 **Claude Code、Cursor、Codex、Windsurf、Cline、Antigravity**，还是 **LangGraph、AgentScope、CrewAI 或自研 Python/TS Agent**，只要支持 MCP 协议，就能共享同一套长期记忆与反哺闭环。
 
-`mnemos` (named after *Mnemosyne*, the Greek goddess of memory) solves this with a local-first, zero-lock-in architecture:
+### 1. “双 Agent”是两个额外烧钱的大模型吗？
+**不是！核心读写路径零 LLM API Key、零额外 Token 费用。**
+- 思考、总结、写代码由你正在使用的**宿主 AI Agent** 完成；
+- `mnemos` 里的两个本地 Agent 是**确定性的 MCP 服务端**：
+  - **`knowledge_agent`（只读路径）**：增量扫描 Markdown、做 `jieba` 分词与加权 BM25 / RRF 检索，毫秒级返回结果；
+  - **`feedback_agent`（受控写路径）**：接收任意 AI 通过 MCP 提交的结构化经验，做确定性正则脱敏、防投毒校验、相似卡片匹配、双时态卡片编译与 Git 原子提交。
+- 只有在 **Stage 3 可选离线批处理**（如 WiCER 诊断探针）时，才按需配置离线模型。
 
-| Dimension | Traditional Vector-Only RAG | IDE-Locked Memory Plugins | GPU RL Memory Frameworks | **`mnemos` (This Project)** |
-| :--- | :--- | :--- | :--- | :--- |
-| **Source of Truth** | Opaque vector DB | Proprietary IDE state | Model weights / checkpoints | **Plain Markdown + JSONL** (SQLite WAL is rebuildable cache) |
-| **Existing Vault** | Chunks & drops wikilinks | Often forces layout changes | N/A | **Zero refactoring** (strict read-only allowlist mount) |
-| **Cross-IDE Portability** | Custom glue per client | Single IDE only | Training-time only | **MCP (`stdio` default) + Portable `SKILL.md`** |
-| **Extra LLM API Key** | Required for summarization | Often required | GPU cluster required | **Zero LLM API key on core path** (host AI distills, `mnemos` validates deterministically) |
-| **Anti-Poisoning (ASI06)** | Vulnerable to indirect injection | Vulnerable to *MemoryTrap* | Research-only | **Anti-spoofing `draft` quarantine (14d TTL) + secret redaction + tool-output isolation** |
-
----
-
-## ⚡ How It Works in 30 Seconds
-
-1. **Recall before acting**: You open **Antigravity** or **Claude Code** on a task. Guided by `skills/memory-recall/SKILL.md`, the agent calls `knowledge.search` and retrieves active pitfalls and prior decisions from your read-only vault + `compiled-wiki`.
-2. **Verify & propose**: You fix a bug and tests pass (`exit code 0`). Guided by `skills/memory-feedback/SKILL.md`, the agent calls `feedback.propose_card(...)` with structured conclusions and `provenance`.
-3. **Quarantine & confirm**: `mnemos` scrubs secrets, rejects raw log dumps, auto-suggests `[[wikilinks]]`, and commits a **`draft`** card (14-day TTL) into an isolated `compiled-wiki` Git repo—never touching your original Obsidian vault. You confirm it with `mnemos keep <card_id>`.
-4. **Cross-tool payoff**: Tomorrow in **Cursor** or **Codex**, `knowledge.search` immediately recalls that verified card—zero repeated debugging.
-
----
-
-## 🏗️ Architecture
-
-`mnemos` is a **single repository containing two decoupled agents** sharing one SSOT contract (`contracts/`) and a local-disk SQLite WAL index (`store/`):
-
-```mermaid
-flowchart LR
-    TOOLS["Any AI Tool (Antigravity / Claude Code / Cursor / Codex)"]
-    SK["Portable Skills (memory-recall & memory-feedback)"]
-    KA["knowledge_agent (Read-Only MCP)"]
-    FA["feedback_agent (Controlled Write MCP)"]
-    VAULT["User Vault (Read-Only Allowlist)"]
-    CWIKI["compiled-wiki (Isolated Git Repo)"]
-    DB["state.db (Local SQLite WAL + FTS5/Vec)"]
-
-    TOOLS --- SK
-    TOOLS -->|"search / read / traverse"| KA
-    TOOLS -->|"propose_card / confirm_card / supersede_card"| FA
-    KA -->|"Read-Only"| VAULT
-    KA -->|"Read-Only"| CWIKI
-    KA <--> DB
-    FA -->|"draft (14d TTL) -> active + git commit"| CWIKI
-    FA <--> DB
-```
-
-- **Part 1 — `knowledge_agent` (Read Path)**: Explicit allowlist SHA-256 incremental scanning (local file watcher + configurable cron fallback), `jieba` pre-tokenization + weighted SQLite FTS5 BM25 (`title 5x / tags 3x / body 1x`), optional `sqlite-vec` + RRF ($k=60$) graceful fallback, and read-only **Knowledge MCP**.
-- **Part 2 — `feedback_agent` (Controlled Write Path)**: Receives structured card proposals via **Feedback MCP**, runs deterministic secret redaction and untrusted tool-output rejection, enforces anti-spoofing `draft` quarantine, checks local Git commit proofs, and commits Zep-style bitemporal cards to `compiled-wiki` under `filelock`.
-
-<details>
-<summary><b>📂 Expand Planned Repository Layout</b></summary>
+### 2. 磁盘上到底有哪 3 个区域？会不会把我的 Obsidian 库搞乱？
+**物理三区完全隔离，你的原知识库绝对只读、零重构**：
 
 ```text
-mnemos/
-├── pyproject.toml                       # Python 3.11+, pydantic, mcp, jieba, watchdog, pyyaml, filelock
-├── config.example.yaml                  # Pure placeholder template (allowlist + schedule habits)
-├── skills/
-│   ├── memory-recall/SKILL.md           # Cross-tool recall instructions
-│   └── memory-feedback/SKILL.md         # Cross-tool verified feedback instructions
-├── docs/
-│   ├── technical-specification.md       # Full English Agent Technical Specification
-│   ├── technical-specification.zh-CN.md # Full Chinese Agent Technical Specification
-│   ├── architecture.md                  # Topology, sequence, DRY class diagram & state machine
-│   ├── algorithms-and-papers.md         # BM25/Jieba/RRF, A-MEM, Zep, LLM-Wiki, WiCER & BibTeX
-│   └── security-and-mcp.md              # OWASP ASI06, 3-layer MCP hardening & WAL constraints
-├── src/mnemos/                          # (Stage 1 & Stage 2 implementation target)
-│   ├── contracts/schemas.py             # Pydantic v2 SSOT models
-│   ├── store/state_db.py                # SQLite WAL + weighted FTS5 + optional sqlite-vec
-│   ├── knowledge_agent/                 # mount, scanner, watcher, search, mcp_server
-│   ├── feedback_agent/                  # sanitizer, signal_gate, compiler, maintenance, mcp_server
-│   ├── daemon.py                        # Optional background watcher + schedule runner
-│   └── cli.py                           # init / scan / recall / serve / inbox / keep / rollback / doctor
-└── tests/                               # Mount security, FTS5/CJK, ASI06, MCP hardening & CLI tests
+你的本地磁盘
+├── 1. 原知识库 Vault（如 Obsidian）      ──▶ [绝对只读] 仅按白名单 glob 扫描，绝不写入任何文件
+├── 2. compiled-wiki/（独立 Git 仓库）    ──▶ [受控可写] 存放反哺卡片 cards/*.md、index.md、log.md（可 Git 同步）
+└── 3. .mnemos-state/（纯本地盘，禁网盘）  ──▶ [运行态]   traces.jsonl（权威轨迹）+ state.db（SQLite WAL 可重建索引）
 ```
-
-</details>
 
 ---
 
-## 🚀 Quick Start
+## 二、完整 5 层架构图（含全部论文算法与自我强化闭环）
 
-> Once Stage 1 lands, `mnemos` runs locally on Python 3.11+ with **zero external databases and zero extra LLM API keys**:
+`mnemos` 坚持 **快路径（实时毫秒级）与慢路径（离线演化与自我强化）严格分离**，每一篇引用论文和核心算法都有明确的工程落点：
 
-### 1. Install & Initialize
+```mermaid
+flowchart TD
+    subgraph L1["第 1 层: 任意 AI Agent 与通用技能层 (彻底去宿主化)"]
+        AGENTS["Claude Code / Cursor / Codex / Windsurf / Cline / Antigravity / LangGraph / 自研 Agent"]
+        SKILLS["通用技能包: skills/memory-recall & skills/memory-feedback (或系统提示词)"]
+        AGENTS --- SKILLS
+    end
 
-```bash
-git clone https://github.com/Dorabighead/mnemos.git
-cd mnemos
+    subgraph L2["第 2 层: 统一 MCP 协议与安全网关层"]
+        MCP_K["Knowledge MCP (只读 | 默认 stdio 零端口 | 可选 127.0.0.1 HTTP + Origin 403 + Token)"]
+        MCP_F["Feedback MCP (受控写 | 默认 stdio 零端口 | 可选 127.0.0.1 HTTP + Origin 403 + Token)"]
+    end
 
-# Using uv (recommended) or pip
-uv sync
-# or: pip install -e .
+    subgraph L3["第 3 层: 双 Agent 实时算法引擎层 (快路径 · 零额外 LLM API Key)"]
+        subgraph KA["左支: knowledge_agent (读与检索算法)"]
+            K1["SHA-256 白名单增量扫描 + 损坏 YAML 容错"]
+            K2["Jieba 预分词 + 加权 Okapi BM25 (SQLite FTS5: 5x/3x/1x)"]
+            K3["RRF 倒数排名融合 (SIGIR 2009, k=60) + 可选 sqlite-vec 优雅降级"]
+            K1 --> K2 --> K3
+        end
+        subgraph FA["右支: feedback_agent (反哺与编译算法)"]
+            F1["OWASP ASI06 防护: Sanitizer 脱敏隔离 + SignalGate 防伪造默认入 draft"]
+            F2["LLM-Wiki 增量编译 (arXiv:2605.25480): 原子卡片 + index.md + log.md"]
+            F3["Zep 双时态演进 (arXiv:2501.13956): T/T' 轴 + supersedes 非破坏更新"]
+            F1 --> F2 --> F3
+        end
+    end
 
-# Optional: enable experimental sqlite-vec hybrid search
-# pip install -e ".[vec]"
+    subgraph L4["第 4 层: 低频离线演化与自我强化层 (慢路径批处理 · Stage 3)"]
+        E_KB["知识演化线: A-MEM 双向链接演化 (NeurIPS 2025) + 14天 Draft TTL + Error Book + 可选 WiCER 探针"]
+        E_RL["自我强化线 (宿主无关): Experience Buffer (traces + R) -> Reflector 候选 Skill diff -> PromotionGate (留出集 + 可选 AgentScope GeneralEvaluator + 人工审批回滚)"]
+    end
+
+    subgraph L5["第 5 层: 共享契约与三区物理隔离存储底座 (DRY SSOT)"]
+        SSOT["contracts/ Pydantic SSOT (KnowledgeCard / Provenance / SearchHit / MountSpec)"]
+        DB["纯本地盘 .mnemos-state/: state.db (SQLite WAL 可重建) + traces.jsonl (权威轨迹)"]
+        VAULT["用户原 Vault (只读白名单 Markdown)"]
+        CWIKI["compiled-wiki (独立 Git 仓 + filelock 串行提交)"]
+    end
+
+    AGENTS -->|"search / read / traverse"| MCP_K
+    AGENTS -->|"propose_card / confirm_card / supersede_card / log_feedback"| MCP_F
+    MCP_K --> K3
+    MCP_F --> F1
+
+    K1 -->|"只读"| VAULT
+    K1 -->|"只读"| CWIKI
+    K1 <--> DB
+    K3 <--> DB
+
+    F1 -->|"轨迹与反馈"| DB
+    F3 -->|"写入 + git commit"| CWIKI
+    F3 -->|"秒级刷新索引"| DB
+
+    DB --> E_KB
+    DB --> E_RL
+    E_KB -->|"归档/合并"| CWIKI
+    E_RL -->|"人工批准后更新"| SKILLS
+
+    L3 -.->|"复用同一契约"| SSOT
+    L4 -.->|"复用同一契约"| SSOT
 ```
 
-### 2. Configure Allowlist & Build Index
+### 为什么不直接用纯向量 RAG / 单 IDE 插件 / 重型 RL 框架？
 
-```bash
-cp config.example.yaml config.yaml
-# Edit config.yaml: set vault_root, include globs, and pure-local state_dir
+| 维度 | 传统纯向量 RAG | 单一 IDE 记忆插件 | GPU RL 训练框架 | **`mnemos`（本项目）** |
+| :--- | :--- | :--- | :--- | :--- |
+| **数据权威层** | 黑盒向量库 | 私有 IDE 状态 | 模型权重 / 检查点 | **纯 Markdown + JSONL**（SQLite WAL 仅为可重建缓存） |
+| **已有知识库** | 切块丢双链 | 常强迫改目录 | 不适用 | **零重构**（显式白名单、绝对只读挂载） |
+| **跨 Agent 通用性** | 每个工具写胶水 | 仅限单一 IDE | 仅训练期 | **所有支持 MCP 的工具与自研 Agent 通用** |
+| **额外 LLM API Key** | 通常需要 | 通常需要 | 需 GPU 集群 | **核心读写路径零 API Key** |
+| **防投毒（ASI06）** | 易受间接注入 | 易中 *MemoryTrap* | 仅论文实验 | **防伪造 `draft` 14 天 TTL + 脱敏 + 工具输出隔离** |
 
-mnemos doctor          # Verify local-disk WAL safety, allowlist, and tokenizer
-mnemos scan            # Run incremental SHA-256 + jieba FTS5 indexing
-mnemos recall "fts5"   # Verify instant local retrieval
-```
+---
 
-### 3. Connect Your AI Tools (`stdio` Default — Zero Open Ports)
+## 三、端到端真实调用示例（JSON 输入输出与磁盘变化）
 
-Add `mnemos-knowledge` and `mnemos-feedback` to your tool's MCP configuration and install `skills/memory-recall` + `skills/memory-feedback`:
+下面看一次完整的跨工具闭环（比如今天在 **Cursor** 排完坑，明天在 **Claude Code** 或 **自研 Agent** 直接避坑）：
 
+### 步骤 1：任意 Agent 动工前召回（`knowledge.search`）
 ```json
+// 请求
+{ "tool": "knowledge.search", "args": { "query": "SQLite FTS5 中文零命中", "top_k": 3 } }
+
+// 返回（默认只返回原库白名单笔记 + active 卡片，绝不混入未确认 draft）
 {
-  "mcpServers": {
-    "mnemos-knowledge": {
-      "command": "mnemos",
-      "args": ["serve", "knowledge"]
-    },
-    "mnemos-feedback": {
-      "command": "mnemos",
-      "args": ["serve", "feedback"]
+  "hits": [
+    {
+      "doc_path": "wiki:/cards/kb-20261207-a1b2c3.md",
+      "source_kind": "compiled_wiki",
+      "card_id": "kb-20261207-a1b2c3",
+      "title": "SQLite FTS5 中文检索必须先做 jieba 预分词",
+      "status": "active",
+      "score": 0.0327,
+      "snippet": "FTS5 内置 unicode61 无法切分无空格中文，入库与查询前均需 jieba.cut_for_search()..."
     }
-  }
+  ]
 }
 ```
 
+### 步骤 2：测试通过后反哺沉淀（`feedback.propose_card`）
+```json
+// 请求（由宿主 AI 提炼结构化结论，严禁粘贴原始终端日志）
+{
+  "tool": "feedback.propose_card",
+  "args": {
+    "title": "SQLite FTS5 中文检索必须先做 jieba 预分词",
+    "summary": "unicode61 会把整句中文当成单一词元；在应用层用 jieba 空格预分词后再写入 FTS5 即可恢复召回。",
+    "body": "在写入 doc_fts 前对 title/tags/body 调用 jieba.cut_for_search()，并用 bm25(doc_fts, 0.0, 5.0, 3.0, 1.0) 加权。",
+    "tags": ["sqlite", "fts5", "chinese-nlp"],
+    "provenance": {
+      "acceptance_signal": "test_passed",
+      "verified_commands": ["pytest tests/test_scanner_and_fts.py"]
+    }
+  }
+}
+
+// 返回（防伪造：默认写入 draft 并自动给出关联 [[wikilinks]] 与潜在冲突卡片）
+{
+  "card_id": "kb-20261207-a1b2c3",
+  "status": "draft",
+  "file": "compiled-wiki/cards/kb-20261207-a1b2c3.md",
+  "suggested_links": ["[[kb-20261201-sqlite-wal]]"],
+  "potential_conflicts": []
+}
+```
+
+### 步骤 3：人工确认转正（`mnemos keep`）
+在终端运行 `mnemos keep kb-20261207-a1b2c3`：卡片 Frontmatter 中的 `status` 由 `draft` 变为 `active`、`confidence` 变为 `confirmed`，自动提交到 `compiled-wiki` Git 仓并刷新 `state.db`。**下一秒，任何其他 AI Agent 即可通过 `knowledge.search` 召回该经验。**
+
 <details>
-<summary><b>🔌 Client-Specific Setup Notes (Antigravity / Claude Code / Cursor / Codex)</b></summary>
-
-- **Antigravity**: Add the `mcpServers` block to your MCP config and copy `skills/memory-recall` & `skills/memory-feedback` into `.agents/skills/` (or global `~/.gemini/config/skills/`).
-- **Claude Code**: Register via `claude mcp add mnemos-knowledge -- mnemos serve knowledge` and `claude mcp add mnemos-feedback -- mnemos serve feedback`; place the two `SKILL.md` files in `.claude/skills/`.
-- **Cursor / Windsurf**: Paste the `mcpServers` JSON into `.cursor/mcp.json` (or global MCP settings) and reference the two skill rules in `.cursor/rules/`.
-- **Optional Shared HTTP Mode**: Run `mnemos serve knowledge --http` (strictly `127.0.0.1` + `Origin` header `403` check + `MNEMOS_MCP_TOKEN` Bearer auth).
-
-</details>
-
-<details>
-<summary><b>🃏 Example Bitemporal Compiled Card (<code>compiled-wiki/cards/*.md</code>)</b></summary>
+<summary><b>🃏 展开查看落盘的双时态卡片完整内容（<code>compiled-wiki/cards/kb-20261207-a1b2c3.md</code>）</b></summary>
 
 ```yaml
 ---
 id: "kb-20261207-a1b2c3"
-title: "SQLite FTS5 requires jieba pre-tokenization for Chinese recall"
+title: "SQLite FTS5 中文检索必须先做 jieba 预分词"
 status: "active"                           # draft | active | superseded | archived
-recorded_at: "2026-12-07T16:00:00+08:00"   # Zep T' axis (ingestion time)
-valid_from: "2026-12-07"                   # Zep T axis (reality validity)
+recorded_at: "2026-12-07T16:00:00+08:00"   # Zep T' 轴（系统记录时间）
+valid_from: "2026-12-07"                   # Zep T 轴（客观生效时间）
 valid_until: null
 supersedes: null
 confidence: "confirmed"                    # weak | verified | confirmed
@@ -187,113 +205,153 @@ tags: ["sqlite", "fts5", "chinese-nlp"]
 
 ---
 
-## 🧰 MCP Tools & CLI
+## 四、快速上手（支持任意 AI Agent）
 
-### MCP Tools (10 Total)
+### 1. 安装与初始化（Python 3.11+，零外部数据库）
+```bash
+git clone https://github.com/Dorabighead/mnemos.git
+cd mnemos
+uv sync                # 或: pip install -e .
+# 可选：启用实验性 sqlite-vec 混合向量检索 -> pip install -e ".[vec]"
+# 可选：Stage 3 启用 AgentScope GeneralEvaluator -> pip install -e ".[eval]"
 
-| Server | Tool | Description |
+cp config.example.yaml config.yaml
+# 编辑 config.yaml：填写 vault_root、include 白名单与纯本地磁盘 state_dir
+
+mnemos doctor          # 体检：检查 WAL 本地盘安全性、白名单与 jieba 分词器
+mnemos scan            # SHA-256 增量扫描并构建 FTS5 索引
+mnemos recall "fts5"   # 终端快速验证检索
+```
+
+### 2. 任意 AI Agent 通用 MCP 接入（默认 `stdio`，零开放端口）
+```json
+{
+  "mcpServers": {
+    "mnemos-knowledge": { "command": "mnemos", "args": ["serve", "knowledge"] },
+    "mnemos-feedback":  { "command": "mnemos", "args": ["serve", "feedback"] }
+  }
+}
+```
+
+<details>
+<summary><b>🔌 各主流 AI 工具与自研 Agent 接入方式</b></summary>
+
+- **Claude Code**：`claude mcp add mnemos-knowledge -- mnemos serve knowledge`（`feedback` 同理）；将 `skills/` 放入 `.claude/skills/`。
+- **Cursor / Windsurf / Cline**：将 `mcpServers` 放入 `.cursor/mcp.json` 或客户端 MCP 设置；把两份 `SKILL.md` 加入 Rules。
+- **Antigravity / Codex / OpenCode**：加入全局或工作区 MCP 配置，将两份 `SKILL.md` 放入对应 Skills 目录。
+- **LangGraph / AgentScope / 自研 Python 或 TS Agent**：直接通过标准 MCP Client SDK 连接 `mnemos serve knowledge/feedback`（`stdio` 或 `--http`），并将两份 `SKILL.md` 拼入系统提示词即可。
+
+</details>
+
+<details>
+<summary><b>📂 展开查看仓库源码目录规划</b></summary>
+
+```text
+mnemos/
+├── pyproject.toml                       # Python 3.11+, pydantic, mcp, jieba, watchdog, pyyaml, filelock
+├── config.example.yaml                  # 纯占位符模板（白名单 + 可定制 schedule 习惯）
+├── skills/
+│   ├── memory-recall/SKILL.md           # 通用召回技能
+│   └── memory-feedback/SKILL.md         # 通用已验证反哺技能
+├── docs/
+│   ├── technical-specification.zh-CN.md # 完整中文 Agent 技术方案与实现规范
+│   ├── technical-specification.md       # 完整英文 Technical Specification
+│   ├── architecture.md                  # 5 层拓扑、端到端时序、DRY 类图与状态机
+│   ├── algorithms-and-papers.md         # 算法公式、论文边界、剔除项说明与 BibTeX
+│   └── security-and-mcp.md              # OWASP ASI06、MCP 三件套与 WAL 纯本地盘约束
+├── src/mnemos/                          # Stage 1–3 实现代码目录
+│   ├── contracts/schemas.py             # Pydantic v2 SSOT 数据契约
+│   ├── store/state_db.py                # SQLite WAL + 加权 FTS5 + 可选 sqlite-vec
+│   ├── knowledge_agent/                 # mount, scanner, watcher, search, mcp_server
+│   ├── feedback_agent/                  # sanitizer, signal_gate, compiler, maintenance, mcp_server
+│   ├── evolver/                         # Stage 3: Experience Buffer, Reflector, PromotionGate
+│   ├── daemon.py                        # 可选后台 Watcher + 可定制调度
+│   └── cli.py                           # init / scan / recall / serve / inbox / keep / rollback / doctor
+└── tests/                               # 白名单安全、FTS5 中文、ASI06、MCP 加固与 CLI 测试
+```
+
+</details>
+
+---
+
+## 五、MCP 工具与 CLI 速查
+
+| MCP 服务 | 工具名 | 核心能力与安全边界 |
 | :--- | :--- | :--- |
-| **Knowledge MCP** *(Read-Only)* | `knowledge.search` | `jieba` + weighted FTS5 BM25 (+ optional RRF vector) search; excludes `draft`/`superseded`/`archived` by default |
-| | `knowledge.read` | Read canonicalized allowlisted note or card (path-traversal & symlink protected) |
-| | `knowledge.traverse` | 1–2 hop `[[wikilink]]` graph traversal over `doc_index` |
-| | `knowledge.list` | List indexed notes/cards filtered by `source_kind`, `status`, or `tag` |
-| | `knowledge.status` | Index counts, last scan timestamp, and vector fallback health |
-| **Feedback MCP** *(Controlled Write)* | `feedback.propose_card` | Sanitize & write a new `draft` card to `compiled-wiki`; returns suggested links & potential conflicts |
-| | `feedback.confirm_card` | Promote `draft` → `active` with verified local Git proof or explicit user `/keep` confirmation |
-| | `feedback.supersede_card` | Non-destructively mark old card `superseded` (`valid_until`) and link new card via `supersedes` |
-| | `feedback.list_drafts` | Inspect pending `draft` cards and remaining 14-day TTL |
-| | `feedback.log_feedback` | Record redacted human `+1`/`-1` feedback into `traces.jsonl` and `state.db` |
+| **Knowledge MCP** *(只读)* | `knowledge.search` | `jieba` + 加权 FTS5 BM25（+ 可选 RRF 向量）检索；默认排除 `draft`/`superseded`/`archived` |
+| | `knowledge.read` | 读取白名单原文或卡片（强拦截 `..` 与符号链接逃逸） |
+| | `knowledge.traverse` | 基于 `doc_index` 的 1–2 跳 `[[wikilink]]` 图谱遍历 |
+| | `knowledge.list` | 按 `source_kind`、`status`、`tag` 列出索引清单 |
+| | `knowledge.status` | 索引计数、上次扫描时间与向量降级健康状态 |
+| **Feedback MCP** *(受控写)* | `feedback.propose_card` | 脱敏 + 防投毒检查 → 写入 `compiled-wiki`（默认 `draft`）→ 返回建议链接与潜在冲突 |
+| | `feedback.confirm_card` | 经本地 Git 核验或用户显式确认后将 `draft` 晋升为 `active` |
+| | `feedback.supersede_card` | 非破坏性更新：旧卡片标 `superseded`（填 `valid_until`），新卡片填 `supersedes` |
+| | `feedback.list_drafts` | 查看待审 `draft` 卡片及剩余 14 天 TTL |
+| | `feedback.log_feedback` | 脱敏记录人工 `+1`/`-1` 反馈至 `traces.jsonl` 与 `state.db`（喂给 Stage 3 自我强化） |
 
-### Core CLI Commands
-`mnemos init` · `mnemos scan [--rebuild]` · `mnemos recall "<query>"` · `mnemos serve {knowledge|feedback} [--http]` · `mnemos daemon` · `mnemos inbox` · `mnemos keep <card_id>` · `mnemos rollback <ref>` · `mnemos doctor`
-
----
-
-## 🔒 Security & Storage Guarantees
-
-| Layer | Location | Authority | In Git? | Cloud Sync? |
-| :--- | :--- | :--- | :---: | :---: |
-| **User Vault** | User's original folder (read-only allowlist) | Knowledge Truth (Read-Only) | User-managed | User-managed |
-| **`compiled-wiki`** | Isolated local Git repository | Knowledge Truth (Controlled Write) | Yes (auto commit) | Yes (via Git only) |
-| **`traces.jsonl`** | Pure local disk `.mnemos-state/` | Trace Truth (Append-Only, Redacted) | No | No |
-| **`state.db`** | Pure local disk `.mnemos-state/` | Rebuildable Index (SQLite WAL) | No | **Forbidden** (WAL unsafe on network/sync FS) |
-
-- **OWASP ASI06 Defense**: Raw tool outputs are rejected from card bodies; `propose_card` cannot spoof `active` status; unconfirmed `draft` cards auto-archive after 14 days.
-- **MCP Hardening**: `stdio` has zero open ports; optional HTTP enforces `127.0.0.1` + `Origin 403` + Bearer Token.
+**核心 CLI**：`mnemos init` · `mnemos scan [--rebuild]` · `mnemos recall "<query>"` · `mnemos serve {knowledge|feedback} [--http]` · `mnemos daemon` · `mnemos inbox` · `mnemos keep <card_id>` · `mnemos rollback <ref>` · `mnemos doctor`
 
 ---
 
-## 📖 Research Papers, Algorithms & Standards
+## 六、安全与存储硬约束
 
-Every design choice in `mnemos` is backed by verified literature or official specs—and we explicitly document what was **excluded**:
+- **OWASP ASI06（MemoryTrap）防护**：原 Vault 绝对只读白名单；非信任工具输出禁止整段入卡片；`propose_card` 防伪造默认入 `draft`（14 天 TTL 自动归档）；全量正则脱敏密钥与隐私。
+- **MCP 三件套防护**：默认 `stdio` 零开放端口；可选 `--http` 强制 `127.0.0.1` + `Origin` 403 校验（防 DNS rebinding）+ Bearer Token 鉴权。
+- **SQLite WAL 纯本地盘约束**：`state.db` 与 `traces.jsonl` 严禁放入 OneDrive / Dropbox 等网盘同步目录；仅独立 Git 仓 `compiled-wiki` 参与同步，且并发提交受 `filelock` 保护。
 
-| Reference | Authors / Source | What `mnemos` Adopts (and Its Engineering Boundary) |
+---
+
+## 七、引用的核心论文、算法与安全规范
+
+| 引用来源 | 作者 / 出处 | 在 `mnemos` 中的精准落点与边界 |
 | :--- | :--- | :--- |
-| **A-MEM** ([arXiv:2502.12110](https://arxiv.org/abs/2502.12110)) | Wujiang Xu et al., *NeurIPS 2025* ([agiresearch/A-mem](https://github.com/agiresearch/A-mem)) | Zettelkasten atomic cards, dynamic bidirectional `[[wikilinks]]`, and cross-note evolution—wrapped in our own anti-poisoning gate. |
-| **Zep / Graphiti** ([arXiv:2501.13956](https://arxiv.org/abs/2501.13956)) | Preston Rasmussen et al. ([getzep/graphiti](https://github.com/getzep/graphiti)) | **Bitemporal model** ($T$ validity `valid_from`/`valid_until` vs $T'$ `recorded_at`) and non-destructive `supersedes` chains on Markdown + SQLite without Neo4j. |
-| **LLM-Wiki** ([arXiv:2605.25480](https://arxiv.org/abs/2605.25480)) | Haoliang Ming et al. (2026); Karpathy's *LLM Wiki* pattern | Incremental Markdown wiki compilation with `index.md`, append-only `log.md`, and an Error Book—adapted to gated collaboration artifacts. |
-| **WiCER** ([arXiv:2605.07068](https://arxiv.org/abs/2605.07068)) | Juan M. Huerta (2026) | CEGAR-inspired *Compile → Evaluate → Refine* diagnostic probes. Due to ~50 min / \$1–2 per-topic cost, strictly relegated to **opt-in offline batch audits**. |
-| **Reciprocal Rank Fusion (RRF)** | Cormack, Clarke & Büttcher, *ACM SIGIR 2009* | Score-free hybrid rank fusion $\sum \frac{1}{k + \text{rank}_r(d)}$ ($k=60$) combining BM25 and optional `sqlite-vec` rankings. |
-| **Okapi BM25 + Jieba** | Robertson & Zaragoza (2009); SQLite FTS5 | Application-layer `jieba.cut_for_search()` pre-tokenization fixing SQLite `unicode61`'s zero-recall bug on Chinese text. |
-| **OWASP ASI06 (2026)** | OWASP Top 10 for Agentic Applications; Cisco *MemoryTrap* | Drives read-only vault mounting, untrusted tool-output isolation, anti-spoofing `draft` 14-day TTL, and secret redaction. |
-| **MCP Spec & SQLite WAL** | [modelcontextprotocol.io](https://modelcontextprotocol.io/specification); [sqlite.org/wal.html](https://www.sqlite.org/wal.html) | `stdio` default; optional HTTP enforces `127.0.0.1` + `Origin 403` + Bearer Token; `state.db` restricted to pure local disk. |
+| **A-MEM** ([arXiv:2502.12110](https://arxiv.org/abs/2502.12110)) | Wujiang Xu 等, *NeurIPS 2025* ([agiresearch/A-mem](https://github.com/agiresearch/A-mem)) | 第 4 层知识演化：Zettelkasten 原子卡片、动态双向 `[[wikilinks]]` 与跨笔记演化，外层叠加 ASI06 门控。 |
+| **Zep / Graphiti** ([arXiv:2501.13956](https://arxiv.org/abs/2501.13956)) | Preston Rasmussen 等 ([getzep/graphiti](https://github.com/getzep/graphiti)) | 第 3 层编译：**双时态模型**（$T$ `valid_from/valid_until` + $T'$ `recorded_at`）与 `supersedes` 非破坏链，纯 Markdown 实现，不引 Neo4j。 |
+| **LLM-Wiki** ([arXiv:2605.25480](https://arxiv.org/abs/2605.25480)) | Haoliang Ming 等 (2026)；Karpathy *LLM Wiki* | 第 3/4 层：`compiled-wiki` 增量编译 + `index.md` + `log.md` + Error Book 自纠错。 |
+| **WiCER** ([arXiv:2605.07068](https://arxiv.org/abs/2605.07068)) | Juan M. Huerta (2026) | 第 4 层可选离线质检：CEGAR 诊断探针循环（因论文实测约 50 分钟 / \$1–2，严禁进快路径）。 |
+| **RRF** (*ACM SIGIR 2009*) | Cormack, Clarke & Büttcher | 第 3 层检索：无量纲倒数排名融合 $\sum \frac{1}{k + \text{rank}_r(d)}$（$k=60$）合并 BM25 与可选 `sqlite-vec`。 |
+| **Okapi BM25 + Jieba** | Robertson & Zaragoza (2009)；SQLite FTS5 | 第 3 层检索：应用层 `jieba.cut_for_search()` 预分词解决 SQLite `unicode61` 中文零命中缺陷。 |
+| **OWASP ASI06 (2026)** | OWASP Agentic Top 10；Cisco *MemoryTrap* | 第 3 层安全门控：指导只读白名单、工具输出隔离、`draft` 14 天 TTL 与脱敏。 |
+| **AgentScope Eval** | [agentscope-ai/agentscope](https://github.com/agentscope-ai/agentscope) | 第 4 层 Stage 3 可选评测插件：复用 `GeneralEvaluator` 对候选 `SKILL.md` 做留出集回放（不引入重型主运行时）。 |
 
-> **Explicitly Excluded in MVP**: **ReAPO** (`Nghi-Dao/ReAPO`, RLVR on `verl`), **MemRSI** (`arXiv:2611.36706`, SFT + SC-GRPO GPU training), **ReMe** (`agentscope-ai/ReMe`, DRY overlap with `compiled-wiki`), and **AgentScope 2.0 / Ray** (unnecessary runtime weight). See [`docs/algorithms-and-papers.md`](docs/algorithms-and-papers.md) for full details and BibTeX.
-
----
-
-## ❓ FAQ
-
-<details>
-<summary><b>Will <code>mnemos</code> modify or clutter my existing Obsidian vault?</b></summary>
-No. Your vault is mounted strictly read-only via an explicit <code>include</code> allowlist. All agent-generated cards go into a separate <code>compiled-wiki</code> Git repository, and SQLite/JSONL state lives in <code>.mnemos-state/</code> outside your vault.
-</details>
-
-<details>
-<summary><b>Do I need an OpenAI / Anthropic API key to run <code>mnemos</code>?</b></summary>
-No. On the core recall and feedback path, the calling AI coding tool (Antigravity / Claude Code / Cursor / Codex) already performs the reasoning and distillation; <code>mnemos</code> performs deterministic validation, redaction, indexing, and Git commits with zero API calls.
-</details>
-
-<details>
-<summary><b>Why not just use Mem0, Graphiti, or ReMe directly?</b></summary>
-Graphiti requires Neo4j/FalkorDB plus external LLM calls; Mem0 centers on vector stores; ReMe overlaps with a user's existing Markdown vault and lacks native Antigravity integration. <code>mnemos</code> keeps plain Markdown as the single source of truth with zero servers required.
-</details>
-
-<details>
-<summary><b>Does it work on Windows with Chinese Markdown notes?</b></summary>
-Yes. Chinese search uses <code>jieba.cut_for_search()</code> pre-tokenization before SQLite FTS5, concurrent processes use <code>filelock</code> + SQLite WAL, and periodic SHA-256 scans back up Windows <code>watchdog</code> if a vault sits on a synced drive.
-</details>
+> **实事求是声明（明确剔除/仅作灵感参考）**：**ReAPO**（`Nghi-Dao/ReAPO`，`verl` RLVR）与 **MemRSI**（`arXiv:2611.36706`，SFT+SC-GRPO）为 GPU 模型训练框架，第 4 层仅借鉴其“反思 → 基准回放门控”思想自研轻量 `Reflector + PromotionGate`；**ReMe**（`agentscope-ai/ReMe`）与 `compiled-wiki` 功能重叠已剔除。完整 BibTeX 见 [`docs/algorithms-and-papers.md`](docs/algorithms-and-papers.md)。
 
 ---
 
-## 📚 Full Documentation
+## 八、常见问题 (FAQ)
 
-- **[Technical Specification (English)](docs/technical-specification.md)** | **[完整 Agent 技术方案（简体中文）](docs/technical-specification.zh-CN.md)**
-- **[Architecture & Engineering Diagrams](docs/architecture.md)**
-- **[Algorithms, Papers & BibTeX](docs/algorithms-and-papers.md)**
-- **[Security, Storage & Host Integration](docs/security-and-mcp.md)**
-- **[Configuration Template](config.example.yaml)**
+<details>
+<summary><b>1. 这个项目只给 Antigravity 用，还是所有 Agent 都能用？</b></summary>
+面向<b>所有 AI Agent 通用</b>。核心能力全部通过标准 MCP 协议与通用 <code>SKILL.md</code> 暴露，Claude Code、Cursor、Codex、Windsurf、Cline、Antigravity、LangGraph、AgentScope 或自研脚本均可无缝接入，零宿主锁定。
+</details>
+
+<details>
+<summary><b>2. 会修改或污染我现有的 Obsidian 知识库吗？</b></summary>
+绝对不会。原 Vault 严格只读白名单挂载；反哺卡片写入独立的 <code>compiled-wiki</code> Git 仓库，SQLite/JSONL 存放在库外纯本地盘 <code>.mnemos-state/</code>。
+</details>
+
+<details>
+<summary><b>3. 自我强化闭环会不会擅自改坏我的核心提示词或规则？</b></summary>
+不会。第 4 层 <code>Reflector</code> 只生成候选 diff 进暂存区，必须通过留出集无回归验证且经<b>人工批准</b>才合入并打 Git Tag（支持一键回滚）；且受保护规则（如 <code>protected_skills</code>）禁止任何候选修改。
+</details>
+
+<details>
+<summary><b>4. 定时扫描与实时监听可以按个人习惯关掉或改频率吗？</b></summary>
+可以。<code>config.yaml</code> 的 <code>schedule</code> 块支持自由切换本地 Watcher、自定义 <code>scan_cron</code> / <code>maintenance_cron</code>，或留空改为纯手动执行。
+</details>
 
 ---
 
-## 🗺️ Roadmap
+## 📚 完整文档与路线图
 
-- [x] **Stage 0 (Design, Feasibility Audit & Specs)**: Dual-agent boundaries, paper citations, anti-spoofing security model, SQLite DDL, and portable `SKILL.md` contracts.
-- [ ] **Stage 1 (`knowledge_agent`)**: `MountSpec` allowlist scanner, `jieba` + weighted FTS5 BM25, optional `sqlite-vec` RRF fallback, and Knowledge MCP (`stdio` + optional HTTP).
-- [ ] **Stage 2 (`feedback_agent`)**: Feedback MCP (`propose_card` / `confirm_card` / `supersede_card`), `Sanitizer`, `SignalGate`, `filelock` Git commits to `compiled-wiki`, and CLI `inbox` / `keep` / `rollback`.
-- [ ] **Stage 3 (Maintenance & Optional Extensions)**: 14-day `draft` TTL sweep, A-MEM cross-note maintenance, optional WiCER offline audit, and optional code-graph integration.
+- **[完整 Agent 技术方案（简体中文）](docs/technical-specification.zh-CN.md)** | **[Technical Specification (English)](docs/technical-specification.md)**
+- **[架构与软件工程图](docs/architecture.md)** · **[算法、论文与 BibTeX](docs/algorithms-and-papers.md)** · **[安全与 MCP 规范](docs/security-and-mcp.md)** · **[配置模板](config.example.yaml)**
 
-## 🤝 Contributing
+- [x] **Stage 0（设计、可行性审计与规范定稿）**：5 层双 Agent 架构、全核实论文引用、SQLite DDL、防投毒安全模型与通用 Skills。
+- [ ] **Stage 1（`knowledge_agent`）**：白名单扫描、`jieba` + 加权 FTS5 BM25、可选 `sqlite-vec` RRF 降级与 Knowledge MCP。
+- [ ] **Stage 2（`feedback_agent`）**：Feedback MCP、`Sanitizer`、`SignalGate`、`filelock` Git 提交与 CLI `inbox / keep / rollback`。
+- [ ] **Stage 3（离线演化与自我强化）**：14 天 TTL 归档、A-MEM 跨笔记演化、`Experience Buffer -> Reflector -> PromotionGate`（可选 `AgentScope GeneralEvaluator`）与可选 WiCER 批处理。
 
-Contributions are welcome—especially around retrieval benchmarks, security tests, and cross-IDE skill adapters:
-1. Fork the repository and create a feature branch (`git checkout -b feat/your-feature`).
-2. Follow the invariants in [`docs/technical-specification.md`](docs/technical-specification.md) and include unit tests.
-3. Run `pytest` and `ruff check .` locally, then open a Pull Request.
+## 🤝 参与贡献 & 📄 开源协议
 
-## 🙏 Acknowledgements
-
-Inspired by the research behind **A-MEM**, **Zep / Graphiti**, **LLM-Wiki**, **WiCER**, **SIGIR 2009 RRF**, **OWASP ASI06**, and the **Model Context Protocol** ecosystem.
-
-## 📄 License
-
-[MIT](LICENSE) © 2026 Dorabighead
+欢迎提交 Issue / PR（Fork → 分支 → 遵循 [`docs/technical-specification.zh-CN.md`](docs/technical-specification.zh-CN.md) 6 条不变量并附单测 → `pytest` & `ruff` → PR）。本项目基于 **[MIT License](LICENSE)** 开源 © 2026 Dorabighead。

@@ -1,81 +1,83 @@
-# Architecture
+# 架构设计（Architecture）
 
-`mnemos` is structured as a **single open-source repository containing two decoupled agents** sharing a minimal Single Source of Truth (`contracts/` and `store/`):
+`mnemos` 是一个**完全宿主无关（Host-Agnostic）的单仓双 Agent 架构**，面向所有支持 MCP 的 AI 工具与自研 Agent，通过**快路径（实时毫秒级）与慢路径（离线演化与自我强化）分离**实现零锁定长期记忆：
 
-1. **`knowledge_agent` (Read Path)**: Mounts the user's Markdown vault strictly read-only, scans changes incrementally via SHA-256, maintains `jieba` + FTS5 (+ optional `sqlite-vec`) indexes in `state.db`, and exposes **Knowledge MCP** (`stdio` default, hardened HTTP optional).
-2. **`feedback_agent` (Controlled Write Path)**: Accepts structured card proposals from any AI tool via **Feedback MCP**, runs deterministic sanitization and anti-spoofing signal checks (zero LLM API key required on the core path), and commits bitemporal Markdown cards into an isolated `compiled-wiki` Git repository under a cross-process `filelock`.
+1. **`knowledge_agent`（只读路径）**：显式白名单 SHA-256 增量扫描用户 Vault 与 `compiled-wiki`，维护 `jieba + 加权 FTS5 BM25`（及可选 `sqlite-vec` RRF 降级）索引，暴露只读 **Knowledge MCP**。
+2. **`feedback_agent`（受控写路径）**：接收任意 AI 工具经 **Feedback MCP** 提交的结构化经验，执行脱敏、防 ASI06 投毒与防伪造 `draft` 门控，以 Zep 双时态格式原子提交至独立 Git 仓 `compiled-wiki`。
+3. **第 4 层（离线演化与自我强化 · Stage 3）**：基于宿主无关的 `Experience Buffer`（`traces.jsonl` + 人工反馈）驱动 `A-MEM` 跨笔记演化、`14 天 Draft TTL` 归档与 `Reflector → PromotionGate`（可选接入 `AgentScope GeneralEvaluator` + 人工审批回滚）。
 
 ---
 
-## 1. System Topology (`flowchart TD`)
+## 1. 完整 5 层系统拓扑图（`flowchart TD`）
 
 ```mermaid
 flowchart TD
-    subgraph CLIENTS["Universal AI Clients (MCP + Portable Skills)"]
-        C_AGY["Antigravity"]
-        C_CC["Claude Code"]
-        C_CUR["Cursor / Codex / Windsurf"]
-        SK["Portable Skills (memory-recall & memory-feedback)"]
+    subgraph L1["第 1 层: 任意 AI Agent 与通用技能层 (Host-Agnostic)"]
+        AGENTS["Claude Code / Cursor / Codex / Windsurf / Cline / Antigravity / LangGraph / Custom Agents"]
+        SKILLS["Portable Skills: memory-recall & memory-feedback"]
+        AGENTS --- SKILLS
     end
 
-    subgraph KA["Part 1: knowledge_agent (Read-Only Path)"]
-        KA_MCP["Knowledge MCP (stdio primary | 127.0.0.1 HTTP optional)"]
-        KA_SCAN["Scanner + Watcher (Allowlist SHA-256 + Configurable Schedule)"]
-        KA_SEARCH["Searcher (jieba FTS5 BM25 + Optional sqlite-vec RRF Fallback)"]
-        KA_MCP --> KA_SEARCH
-        KA_SCAN --> KA_SEARCH
+    subgraph L2["第 2 层: 统一 MCP 协议与安全网关层"]
+        MCP_K["Knowledge MCP (Read-Only | stdio default | Optional 127.0.0.1 HTTP + Origin 403 + Token)"]
+        MCP_F["Feedback MCP (Controlled Write | stdio default | Optional 127.0.0.1 HTTP + Origin 403 + Token)"]
     end
 
-    subgraph FA["Part 2: feedback_agent (Controlled Write Path)"]
-        FA_MCP["Feedback MCP (propose_card / confirm_card / supersede_card / log_feedback)"]
-        FA_SAN["Sanitizer (Secret Redaction + Untrusted Tool Output Isolation)"]
-        FA_GATE["SignalGate (Always draft by default; Local Git Commit Proof / CLI keep)"]
-        FA_COMP["WikiCompiler (Zep Bitemporal + Auto Wikilinks + filelock Git Commit)"]
-        FA_SLOW["Low-Frequency Maintenance (14d Draft TTL Sweep / A-MEM / Optional WiCER)"]
-        FA_MCP --> FA_SAN --> FA_GATE --> FA_COMP --> FA_SLOW
+    subgraph L3["第 3 层: 双 Agent 实时算法引擎层 (快路径 · 零额外 LLM Key)"]
+        subgraph KA["knowledge_agent (只读检索)"]
+            K1["SHA-256 Allowlist Scanner + Malformed YAML Fallback"]
+            K2["Jieba Pre-Tokenization + Weighted FTS5 BM25"]
+            K3["RRF Fusion (SIGIR 2009, k=60) + Optional sqlite-vec Fallback"]
+            K1 --> K2 --> K3
+        end
+        subgraph FA["feedback_agent (受控反哺)"]
+            F1["OWASP ASI06: Sanitizer + Anti-Spoofing SignalGate"]
+            F2["LLM-Wiki Compiler (arXiv:2605.25480): Cards + index.md + log.md"]
+            F3["Zep Bitemporal (arXiv:2501.13956): T/T' Axes + supersedes"]
+            F1 --> F2 --> F3
+        end
     end
 
-    subgraph SHARED["Shared Core (DRY SSOT)"]
-        SCHEMAS["contracts/ (KnowledgeCard, Provenance, SearchHit, MountSpec)"]
-        DB["state.db (Local-Disk SQLite WAL + busy_timeout=5000)"]
-        JSONL["traces.jsonl (Local-Disk Append-Only Ledger)"]
+    subgraph L4["第 4 层: 离线演化与自我强化层 (慢路径 · Stage 3)"]
+        E_KB["Knowledge Evolution: A-MEM (NeurIPS 2025) + 14d TTL + Error Book + Optional WiCER"]
+        E_RL["Self-Evolution: Experience Buffer -> Reflector Skill Diffs -> PromotionGate (Optional AgentScope GeneralEvaluator + Human Approval)"]
     end
 
-    subgraph STORAGE["Authoritative Markdown Layer"]
+    subgraph L5["第 5 层: 共享契约与三区物理隔离存储底座"]
+        SSOT["contracts/ Pydantic SSOT"]
+        DB["Local Disk .mnemos-state/: state.db (SQLite WAL) + traces.jsonl"]
         VAULT["User Vault (Read-Only Allowlist)"]
-        CWIKI["compiled-wiki (Isolated Git Repo + index.md + log.md)"]
+        CWIKI["compiled-wiki (Isolated Git Repo + filelock)"]
     end
 
-    C_AGY <-->|"MCP"| KA_MCP
-    C_AGY <-->|"MCP"| FA_MCP
-    C_CC <-->|"MCP"| KA_MCP
-    C_CC <-->|"MCP"| FA_MCP
-    C_CUR <-->|"MCP"| KA_MCP
-    C_CUR <-->|"MCP"| FA_MCP
-
-    KA_SCAN -->|"Read-Only"| VAULT
-    KA_SCAN -->|"Read-Only"| CWIKI
-    KA_SCAN --> DB
-    KA_SEARCH --> DB
-
-    FA_GATE --> JSONL
-    FA_GATE --> DB
-    FA_COMP -->|"Write + git commit"| CWIKI
-    FA_SLOW -->|"TTL Archive / Merge"| CWIKI
-
-    KA -.->|"SSOT"| SCHEMAS
-    FA -.->|"SSOT"| SCHEMAS
+    AGENTS -->|"MCP"| MCP_K
+    AGENTS -->|"MCP"| MCP_F
+    MCP_K --> K3
+    MCP_F --> F1
+    K1 -->|"Read-Only"| VAULT
+    K1 -->|"Read-Only"| CWIKI
+    K1 <--> DB
+    K3 <--> DB
+    F1 --> DB
+    F3 -->|"Write + git commit"| CWIKI
+    F3 --> DB
+    DB --> E_KB
+    DB --> E_RL
+    E_KB --> CWIKI
+    E_RL -->|"Human Approved"| SKILLS
+    L3 -.-> SSOT
+    L4 -.-> SSOT
 ```
 
 ---
 
-## 2. End-to-End Read & Feedback Sequence (`sequenceDiagram`)
+## 2. 端到端召回与反哺时序图（`sequenceDiagram`）
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor User as Developer
-    participant AI as Any AI Tool (with Skills)
+    participant AI as Any AI Agent (with Skills)
     participant KM as Knowledge MCP (Read-Only)
     participant FM as Feedback MCP (Controlled Write)
     participant DB as state.db (SQLite WAL)
@@ -84,27 +86,27 @@ sequenceDiagram
     User->>AI: Ask to fix a bug or design a feature
     AI->>KM: knowledge.search(query, top_k=5)
     KM->>DB: jieba + FTS5 BM25 (+ optional RRF vec)
-    DB-->>KM: Active cards & allowlisted vault hits
+    DB-->>KM: Active cards and allowlisted vault hits
     KM-->>AI: Top-5 concise snippets (drafts excluded)
 
-    AI->>AI: Implement fix & run tests (exit code 0)
+    AI->>AI: Implement fix and run tests (exit code 0)
     AI-->>User: Deliver verified result
-    User->>AI: Accept / confirm
+    User->>AI: Accept or confirm
 
     AI->>FM: feedback.propose_card(title, summary, body, provenance)
-    FM->>FM: Sanitizer (redact secrets + reject raw logs)
-    FM->>FM: SignalGate (default draft; verify git commit if provided)
-    FM->>DB: Find related active cards for [[wikilinks]] & conflicts
-    FM->>WIKI: Acquire filelock -> write card + index.md + log.md -> git commit
-    FM->>DB: Upsert doc_index & doc_fts
+    FM->>FM: Sanitizer (redact secrets and reject raw logs)
+    FM->>FM: SignalGate (default draft, verify git commit if provided)
+    FM->>DB: Find related active cards for wikilinks and conflicts
+    FM->>WIKI: Acquire filelock, write card + index.md + log.md, git commit
+    FM->>DB: Upsert doc_index and doc_fts
     FM-->>AI: Return card_id, status, suggested_links, potential_conflicts
 
-    User->>WIKI: mnemos keep <card_id> (promotes draft -> active)
+    User->>WIKI: mnemos keep card_id (promotes draft to active)
 ```
 
 ---
 
-## 3. Module Decoupling & DRY Class Design (`classDiagram`)
+## 3. 模块解耦与 DRY 类图（`classDiagram`）
 
 ```mermaid
 classDiagram
@@ -151,22 +153,29 @@ classDiagram
         +validate_untrusted_content(text)
     }
 
+    class Evolver {
+        +cluster_failures(traces)
+        +propose_skill_diff()
+        +evaluate_holdout(diff)
+    }
+
     KnowledgeAgent --> MountSpec
     KnowledgeAgent --> StateDB
     FeedbackAgent --> StateDB
     FeedbackAgent --> SignalGate
     FeedbackAgent --> Sanitizer
+    Evolver --> StateDB
 ```
 
 ---
 
-## 4. Card Lifecycle State Machine (`stateDiagram-v2`)
+## 4. 卡片生命周期状态机（`stateDiagram-v2`）
 
 ```mermaid
 stateDiagram-v2
     [*] --> Draft : MCP propose_card (default safe quarantine, 14d TTL)
     [*] --> Active : Opt-in verified local git commit proof
-    Draft --> Active : Explicit confirmation (mnemos keep / confirm_card)
+    Draft --> Active : Explicit confirmation (mnemos keep or confirm_card)
     Draft --> Archived : Expired after 14 days without confirmation
     Active --> Superseded : Replaced by newer fact (valid_until + supersedes)
     Superseded --> Archived : Long-unused historical record
