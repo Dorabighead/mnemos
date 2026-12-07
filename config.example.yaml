@@ -1,0 +1,45 @@
+# mnemos configuration template (copy to config.yaml; never commit config.yaml)
+
+mount:
+  vault_root: "/path/to/your/markdown-vault"
+  readonly: true
+  # Explicit allowlist only: sensitive folders are never indexed unless listed here
+  include:
+    - "notes/**"
+    - "decisions/**"
+    - "projects/**/plans/*.md"
+  exclude:
+    - "**/.obsidian/**"
+    - "**/.git/**"
+
+storage:
+  # MUST be on a pure local disk (NOT OneDrive/Dropbox/network shares) for SQLite WAL safety
+  state_dir: "/path/to/local-disk/.mnemos-state"
+  compiled_wiki_repo: "/path/to/local-disk/mnemos-compiled-wiki"
+
+search:
+  fts_tokenizer: "jieba"
+  vector_enabled: false          # Optional experimental sqlite-vec enhancement
+  embedding_model: "Qwen3-Embedding-0.6B"
+  ollama_base_url: "http://127.0.0.1:11434"
+  rrf_k: 60
+
+mcp:
+  host: "127.0.0.1"              # Must remain loopback only
+  knowledge_port: 8765
+  feedback_port: 8766
+  allowed_origins:
+    - "http://127.0.0.1"
+    - "http://localhost"
+  bearer_token_env: "MNEMOS_MCP_TOKEN"
+
+schedule:
+  # Adjust freely to personal workflow habits
+  vault_watcher: true            # Local NTFS/inotify watcher (set false on network/WSL2 mounts)
+  scan_cron: "0 */2 * * *"       # Periodic incremental SHA-256 fallback scan
+  maintenance_cron: "0 23 * * *" # 14-day draft TTL sweep & low-frequency maintenance ("" = manual only)
+
+feedback:
+  draft_ttl_days: 14
+  protected_skills:
+    - "plan-first-workflow"
