@@ -13,6 +13,7 @@ import {
   promoteDraftToVault,
   recordCardFeedback,
   runEvolutionOnce,
+  runMultiAgentEvolution,
   scanVaultAndDrafts,
   startEvolutionDaemon,
 } from "@mnemos/core";
@@ -90,7 +91,13 @@ async function main(): Promise<void> {
       startEvolutionDaemon(config, db, { intervalMinutes, llm, autoPromote });
       return;
     }
-    console.log(JSON.stringify(await runEvolutionOnce(config, db, { llm, autoPromote }), null, 2));
+    if (llm) {
+      console.log(
+        JSON.stringify(await runMultiAgentEvolution(config, db, { llm, autoPromote }), null, 2),
+      );
+    } else {
+      console.log(JSON.stringify(await runEvolutionOnce(config, db, { llm, autoPromote }), null, 2));
+    }
   } else if (cmd === "export") {
     const outIdx = rest.indexOf("--out");
     const outDir = outIdx >= 0 ? rest[outIdx + 1] : "./public-wiki";

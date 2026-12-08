@@ -1,6 +1,7 @@
 import type { MnemosConfig } from "@mnemos/shared";
 import { weaveSemanticEdges } from "../graph/ai-weaver.js";
 import type { EvaluatorPort, LLMPort } from "../ports/index.js";
+import { searchCards } from "../retrieval/search.js";
 import type { StateDB } from "../storage/db.js";
 import { gcExpiredDrafts } from "../storage/drafts.js";
 import { promoteDraftToVault, scanVaultAndDrafts } from "../storage/vault.js";
@@ -36,14 +37,26 @@ export async function runEvolutionOnce(
   const gcRemoved = gcExpiredDrafts(config);
   const scan = scanVaultAndDrafts(config, db);
 
-  // Node 2: AI Semantic Weave
+  // Node 2: AI Semantic Weave (FTS5 pre-filter Top-8 relevant candidates per card to save tokens & boost accuracy)
   let wovenEdges = 0;
   let conflictDrafts: string[] = [];
   if (deps?.llm) {
     const activeCards = db.listCards({ sourceZone: "vault", includeSuperseded: false });
+    const cardById = new Map(activeCards.map((c) => [c.cardId, c]));
     const limit = deps.maxWeaveCards ?? 5;
     for (const card of activeCards.slice(0, limit)) {
-      const edges = await weaveSemanticEdges(deps.llm, card, activeCards);
+      const ftsHits = searchCards(db, `${card.title} ${card.tags.join(" ")} ${card.body.slice(0, 160)}`, {
+        limit: 9,
+      });
+      const candidates = ftsHits
+        .map((h) => cardById.get(h.cardId))
+        .filter((c): c is NonNullable<typeof c> => Boolean(c && c.cardId !== card.cardId))
+        .slice(0, 8);
+      const fallbackCandidates =
+        candidates.length > 0
+          ? candidates
+          : activeCards.filter((c) => c.cardId !== card.cardId).slice(0, 8);
+      const edges = await weaveSemanticEdges(deps.llm, card, fallbackCandidates);
       wovenEdges += db.upsertEdges(edges);
     }
 

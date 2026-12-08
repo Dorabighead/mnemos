@@ -2,20 +2,49 @@ import { pathToFileURL } from "node:url";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { streamSSE } from "hono/streaming";
 import {
   OpenAICompatibleClient,
   StateDB,
   buildGraphPayload,
+  discardDraft,
   distillMarkdownWithLLM,
   findShortestPath,
+  listTraceRuns,
   loadConfig,
+  promoteDraftToVault,
+  readTraceRun,
   recordCardFeedback,
+  scanVaultAndDrafts,
+  startVaultWatcher,
   weaveSemanticEdges,
 } from "@mnemos/core";
 import type { MnemosConfig, TraitCategory } from "@mnemos/shared";
 
-export function createApiApp(config: MnemosConfig, db: StateDB): Hono {
+export function createApiApp(
+  config: MnemosConfig,
+  db: StateDB,
+  opts?: { enableWatcher?: boolean },
+): Hono {
   const app = new Hono();
+  const sseListeners = new Set<(event: string, data: string) => void>();
+
+  const broadcast = (event: string, payload: unknown) => {
+    const serialized = JSON.stringify(payload);
+    for (const emit of sseListeners) {
+      try {
+        emit(event, serialized);
+      } catch {
+        // ignore broken client
+      }
+    }
+  };
+
+  if (opts?.enableWatcher) {
+    startVaultWatcher(config, db, (stats) => {
+      broadcast("graph_updated", stats);
+    });
+  }
 
   app.use(
     "/api/*",
@@ -29,6 +58,34 @@ export function createApiApp(config: MnemosConfig, db: StateDB): Hono {
 
   app.get("/api/health", (c) =>
     c.json({ ok: true, journalMode: db.getJournalMode(), service: "mnemos-api" }),
+  );
+
+  app.get("/api/evolution/runs", (c) => {
+    const limit = Number(c.req.query("limit") ?? "20");
+    return c.json({ runs: listTraceRuns(config.state_dir, limit) });
+  });
+
+  app.get("/api/evolution/runs/:id", (c) => {
+    const events = readTraceRun(config.state_dir, c.req.param("id"));
+    return c.json({ runId: c.req.param("id"), events });
+  });
+
+  app.get("/api/events", (c) =>
+    streamSSE(c, async (stream) => {
+      const emit = (event: string, data: string) => {
+        void stream.writeSSE({ event, data });
+      };
+      sseListeners.add(emit);
+      await stream.writeSSE({ event: "connected", data: JSON.stringify({ ok: true }) });
+      const keepAlive = setInterval(() => {
+        void stream.writeSSE({ event: "ping", data: "1" });
+      }, 25_000);
+      stream.onAbort(() => {
+        clearInterval(keepAlive);
+        sseListeners.delete(emit);
+      });
+      await new Promise(() => {});
+    }),
   );
 
   app.get("/api/graph", (c) => {
@@ -183,6 +240,21 @@ export function createApiApp(config: MnemosConfig, db: StateDB): Hono {
     return c.json({ ok: true });
   });
 
+  app.post("/api/action/keep", async (c) => {
+    const body = (await c.req.json()) as { cardId: string };
+    const res = promoteDraftToVault(config, db, body.cardId);
+    broadcast("graph_updated", { action: "keep", cardId: res.promotedId });
+    return c.json(res);
+  });
+
+  app.post("/api/action/discard", async (c) => {
+    const body = (await c.req.json()) as { cardId: string };
+    const discarded = discardDraft(config, body.cardId);
+    const scan = scanVaultAndDrafts(config, db);
+    broadcast("graph_updated", { action: "discard", cardId: body.cardId });
+    return c.json({ discarded, scan });
+  });
+
   app.post("/api/action/weave", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { cardId?: string };
     const llm = new OpenAICompatibleClient(config.evolution_service);
@@ -204,8 +276,8 @@ export function createApiApp(config: MnemosConfig, db: StateDB): Hono {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = loadConfig();
   const db = new StateDB(config);
-  const app = createApiApp(config, db);
+  const app = createApiApp(config, db, { enableWatcher: true });
   const port = config.graph.port;
-  console.log(`mnemos-api listening on http://127.0.0.1:${port}`);
+  console.log(`mnemos-api listening on http://127.0.0.1:${port} (watcher + SSE enabled)`);
   serve({ fetch: app.fetch, hostname: "127.0.0.1", port });
 }

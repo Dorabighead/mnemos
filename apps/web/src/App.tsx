@@ -6,7 +6,15 @@ import {
   type EdgeType,
   type GraphPayload,
 } from "@mnemos/shared";
-import { fetchCard, fetchGraph, rateCard, sendEdgeFeedback } from "./api/client.js";
+import {
+  discardDraftApi,
+  fetchCard,
+  fetchGraph,
+  fetchShortestPath,
+  keepDraft,
+  rateCard,
+  sendEdgeFeedback,
+} from "./api/client.js";
 import { GraphCanvas } from "./components/GraphCanvas.js";
 import { KnowledgeTree } from "./components/KnowledgeTree.js";
 import { PersonalDistillPanel } from "./components/PersonalDistillPanel.js";
@@ -21,6 +29,8 @@ export function App() {
   const [graph, setGraph] = useState<GraphPayload | null>(null);
   const [selected, setSelected] = useState<Card | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
+  const [pathStartId, setPathStartId] = useState<string | null>(null);
+  const [highlightPath, setHighlightPath] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [asOfIndex, setAsOfIndex] = useState<number>(-1);
   const [activeEdges, setActiveEdges] = useState<Set<EdgeType>>(
@@ -60,6 +70,15 @@ export function App() {
     const asOf = asOfIndex >= 0 && asOfIndex < timeline.length ? timeline[asOfIndex] : undefined;
     void reload(focusId, asOf);
   }, [focusId, asOfIndex]);
+
+  // Subscribe to backend SSE for live graph updates when Vault files change
+  useEffect(() => {
+    const es = new EventSource("/api/events");
+    es.addEventListener("graph_updated", () => {
+      void reload(focusId);
+    });
+    return () => es.close();
+  }, [focusId]);
 
   const titleById = useMemo(
     () => new Map((graph?.nodes ?? []).map((n) => [n.id, n.title])),
@@ -106,6 +125,17 @@ export function App() {
           {focusId && (
             <button className="btn-subtle" onClick={() => setFocusId(null)}>
               退出聚焦
+            </button>
+          )}
+          {(pathStartId || highlightPath.length > 0) && (
+            <button
+              className="btn-subtle"
+              onClick={() => {
+                setPathStartId(null);
+                setHighlightPath([]);
+              }}
+            >
+              清除寻路 {highlightPath.length > 1 ? `(${highlightPath.length} 步)` : ""}
             </button>
           )}
         </div>
@@ -188,6 +218,7 @@ export function App() {
             edges={visibleEdges}
             theme={theme}
             selectedId={selected?.cardId ?? null}
+            highlightPath={highlightPath}
             searchQuery={searchQuery}
             onSelectNode={(id) => void handleSelect(id)}
             onFocusNode={(id) => setFocusId(id)}
@@ -222,29 +253,85 @@ export function App() {
                 <span>{selected.status === "active" ? "有效" : selected.status === "superseded" ? "已替代" : "草稿"}</span>
               </div>
               <div className="ins-actions">
-                <button
-                  className="btn-subtle"
-                  onClick={() =>
-                    void rateCard(selected.cardId, 1)
-                      .then(() => handleSelect(selected.cardId))
-                      .then(() => reload(focusId))
-                  }
-                >
-                  赞同 +1
-                </button>
-                <button
-                  className="btn-subtle"
-                  onClick={() =>
-                    void rateCard(selected.cardId, -1)
-                      .then(() => handleSelect(selected.cardId))
-                      .then(() => reload(focusId))
-                  }
-                >
-                  纠偏 -1
-                </button>
+                {selected.sourceZone === "draft" ? (
+                  <>
+                    <button
+                      className="btn-solid"
+                      onClick={() =>
+                        void keepDraft(selected.cardId).then(() => {
+                          setSelected(null);
+                          return reload(focusId);
+                        })
+                      }
+                    >
+                      合入原库
+                    </button>
+                    <button
+                      className="btn-subtle"
+                      onClick={() =>
+                        void discardDraftApi(selected.cardId).then(() => {
+                          setSelected(null);
+                          return reload(focusId);
+                        })
+                      }
+                    >
+                      丢弃草稿
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      className="btn-subtle"
+                      onClick={() =>
+                        void rateCard(selected.cardId, 1)
+                          .then(() => handleSelect(selected.cardId))
+                          .then(() => reload(focusId))
+                      }
+                    >
+                      赞同 +1
+                    </button>
+                    <button
+                      className="btn-subtle"
+                      onClick={() =>
+                        void rateCard(selected.cardId, -1)
+                          .then(() => handleSelect(selected.cardId))
+                          .then(() => reload(focusId))
+                      }
+                    >
+                      纠偏 -1
+                    </button>
+                  </>
+                )}
                 <button className="btn-subtle" onClick={() => setFocusId(selected.cardId)}>
                   聚焦 2 跳
                 </button>
+              </div>
+              <div style={{ marginTop: 6 }}>
+                {!pathStartId || pathStartId === selected.cardId ? (
+                  <button
+                    className="btn-subtle"
+                    style={{ width: "100%" }}
+                    onClick={() => {
+                      setPathStartId(selected.cardId);
+                      setHighlightPath([]);
+                    }}
+                  >
+                    {pathStartId === selected.cardId ? "已设为寻路起点（请点终点）" : "设为寻路起点 (A → B)"}
+                  </button>
+                ) : (
+                  <button
+                    className="btn-solid"
+                    style={{ width: "100%" }}
+                    onClick={() =>
+                      void fetchShortestPath(pathStartId, selected.cardId).then((p) => {
+                        setHighlightPath(p);
+                        if (p.length === 0) setStatus("两节点间暂无连通路径");
+                      })
+                    }
+                  >
+                    高亮至此节点的最短路径
+                  </button>
+                )}
               </div>
             </div>
 

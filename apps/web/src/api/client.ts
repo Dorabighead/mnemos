@@ -29,6 +29,33 @@ export async function triggerAIWeave(cardId?: string): Promise<{ wovenCards: num
   return (await res.json()) as { wovenCards: number; addedEdges: number };
 }
 
+export async function keepDraft(cardId: string): Promise<{ promotedId: string }> {
+  const res = await fetch("/api/action/keep", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cardId }),
+  });
+  if (!res.ok) throw new Error(`Keep draft failed: ${res.status}`);
+  return (await res.json()) as { promotedId: string };
+}
+
+export async function discardDraftApi(cardId: string): Promise<void> {
+  await fetch("/api/action/discard", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cardId }),
+  });
+}
+
+export async function fetchShortestPath(from: string, to: string): Promise<string[]> {
+  const res = await fetch(
+    `/api/graph/path?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+  );
+  if (!res.ok) return [];
+  const data = (await res.json()) as { path: string[] };
+  return data.path;
+}
+
 export async function rateCard(cardId: string, reward: number): Promise<void> {
   await fetch("/api/action/rate", {
     method: "POST",

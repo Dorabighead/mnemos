@@ -17,6 +17,7 @@ interface GraphCanvasProps {
   edges: SemanticEdge[];
   theme: "dark" | "light";
   selectedId: string | null;
+  highlightPath: string[];
   searchQuery: string;
   onSelectNode: (id: string) => void;
   onFocusNode: (id: string) => void;
@@ -27,6 +28,7 @@ export function GraphCanvas({
   edges,
   theme,
   selectedId,
+  highlightPath,
   searchQuery,
   onSelectNode,
   onFocusNode,
@@ -35,8 +37,8 @@ export function GraphCanvas({
   const sigmaRef = useRef<Sigma | null>(null);
   const graphRef = useRef<Graph | null>(null);
   const edgeMapRef = useRef<Map<string, SemanticEdge>>(new Map());
-  const stateRef = useRef({ theme, selectedId, searchQuery, onSelectNode, onFocusNode });
-  stateRef.current = { theme, selectedId, searchQuery, onSelectNode, onFocusNode };
+  const stateRef = useRef({ theme, selectedId, highlightPath, searchQuery, onSelectNode, onFocusNode });
+  stateRef.current = { theme, selectedId, highlightPath, searchQuery, onSelectNode, onFocusNode };
 
   const [hoverEdge, setHoverEdge] = useState<{
     key: string;
@@ -124,7 +126,7 @@ export function GraphCanvas({
       zIndex: true,
       labelColor: { color: stateRef.current.theme === "light" ? "#18181b" : "#e4e4e7" },
       nodeReducer: (node, data) => {
-        const { theme: curTheme, selectedId: sel, searchQuery: sq } = stateRef.current;
+        const { theme: curTheme, selectedId: sel, highlightPath: hp, searchQuery: sq } = stateRef.current;
         const hov = hoveredNodeRef.current;
         const focus = hov || sel;
         const q = sq.trim().toLowerCase();
@@ -133,6 +135,18 @@ export function GraphCanvas({
         const raw = data as Record<string, unknown>;
 
         const res = { ...data };
+        if (hp.length > 1) {
+          if (hp.includes(node)) {
+            res.color = "#eab308";
+            res.highlighted = true;
+            res.zIndex = 4;
+            return res;
+          }
+          res.color = dimColor;
+          res.label = "";
+          res.zIndex = 0;
+          return res;
+        }
         if (q) {
           const hit =
             String(raw.titleLow ?? "").includes(q) || String(raw.tagsText ?? "").includes(q);
@@ -162,12 +176,25 @@ export function GraphCanvas({
         return res;
       },
       edgeReducer: (edge, data) => {
-        const { theme: curTheme, selectedId: sel } = stateRef.current;
+        const { theme: curTheme, selectedId: sel, highlightPath: hp } = stateRef.current;
         const hov = hoveredNodeRef.current;
         const hovEdge = hoveredEdgeKeyRef.current;
         const focus = hov || sel;
         const isLight = curTheme === "light";
         const res = { ...data };
+        if (hp.length > 1) {
+          const [s, t] = graph.extremities(edge);
+          const idxS = hp.indexOf(s);
+          const idxT = hp.indexOf(t);
+          if (idxS !== -1 && idxT !== -1 && Math.abs(idxS - idxT) === 1) {
+            res.color = "#eab308";
+            res.size = 3.0;
+            res.zIndex = 4;
+            return res;
+          }
+          res.hidden = true;
+          return res;
+        }
         if (hovEdge && edge === hovEdge) {
           res.size = 3.2;
           res.zIndex = 4;
@@ -238,13 +265,13 @@ export function GraphCanvas({
     };
   }, [nodes, edges]);
 
-  // Fast GPU-only refresh on theme / selection / hover / search change (zero layout recomputation!)
+  // Fast GPU-only refresh on theme / selection / hover / path / search change (zero layout recomputation!)
   useEffect(() => {
     const renderer = sigmaRef.current;
     if (!renderer) return;
     renderer.setSetting("labelColor", { color: theme === "light" ? "#18181b" : "#e4e4e7" });
     renderer.refresh();
-  }, [theme, selectedId, hoveredNode, hoverEdge?.key, searchQuery]);
+  }, [theme, selectedId, hoveredNode, hoverEdge?.key, highlightPath, searchQuery]);
 
   return (
     <>

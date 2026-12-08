@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@mnemos/shared": "workspace:*",
+    "chokidar": "^6.0.0",
     "yaml": "^2.7.0",
     "zod": "^3.24.2"
   },
