@@ -146,6 +146,41 @@ export const MnemosConfigSchema = z.object({
     .default({}),
 });
 
+export const TraitCategorySchema = z.enum(["chat_style", "taste", "workflow", "taboo"]);
+
+export const PersonalTraitSchema = z.object({
+  traitId: z.string(),
+  category: TraitCategorySchema,
+  content: z.string().min(2),
+  confidence: z.number().min(0).max(1).default(0.8),
+  evidenceCount: z.number().int().min(1).default(1),
+  source: z.string().default("manual"),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export const DistillationVersionSchema = z.object({
+  version: z.number().int().min(1),
+  status: z.enum(["draft", "accepted", "discarded"]).default("accepted"),
+  trigger: z.string(),
+  markdown: z.string(),
+  createdAt: z.string(),
+});
+
+export const DistillationPageSchema = z.object({
+  latest: DistillationVersionSchema.nullable(),
+  pendingDraft: DistillationVersionSchema.nullable(),
+  items: z.array(DistillationVersionSchema),
+  page: z.number().int().min(1),
+  pageSize: z.number().int().min(1),
+  total: z.number().int().min(0),
+  totalPages: z.number().int().min(1),
+});
+
+export type TraitCategory = z.infer<typeof TraitCategorySchema>;
+export type PersonalTrait = z.infer<typeof PersonalTraitSchema>;
+export type DistillationVersion = z.infer<typeof DistillationVersionSchema>;
+export type DistillationPage = z.infer<typeof DistillationPageSchema>;
 export type CardType = z.infer<typeof CardTypeSchema>;
 export type AdmissibleCardType = z.infer<typeof AdmissibleCardTypeSchema>;
 export type EdgeType = z.infer<typeof EdgeTypeSchema>;

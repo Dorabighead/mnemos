@@ -7,6 +7,7 @@ import {
   StateDB,
   applyMemRLRerank,
   buildGraphPayload,
+  distillMarkdownWithLLM,
   findShortestPath,
   isCloudSyncPath,
   recordCardFeedback,
@@ -134,5 +135,33 @@ describe("@mnemos/core", () => {
     const fb = recordCardFeedback(cfg, db, "c1", -1.0, "outdated");
     expect(fb.harvested).toBe(true);
     expect(fb.qValue).toBe(-0.2);
+  });
+
+  it("supports abstract distillation draft -> review -> accept and paginated history", async () => {
+    const cfg = makeTempConfig();
+    const db = new StateDB(cfg);
+    const mockLlm: LLMPort = {
+      async completeJson(_messages, schema) {
+        return schema.parse({
+          trigger: "抽象原则更新",
+          markdown: "# 个人原则摘要\n\n- **结构克制**：追求简洁高内聚。\n- **审美纯粹**：排斥冗余装饰。",
+        });
+      },
+    };
+    const res = await distillMarkdownWithLLM(mockLlm, "", "喜欢极简克制");
+    const draft = db.appendDistillationVersion({
+      status: "draft",
+      trigger: res.trigger,
+      markdown: res.markdown,
+    });
+    expect(draft.status).toBe("draft");
+    expect(db.getDistillationPage(1, 1).latest).toBeNull();
+    expect(db.getDistillationPage(1, 1).pendingDraft?.version).toBe(draft.version);
+
+    db.acceptDistillationDraft(draft.version);
+    const page = db.getDistillationPage(1, 1);
+    expect(page.latest?.version).toBe(draft.version);
+    expect(page.pendingDraft).toBeNull();
+    expect(page.total).toBe(1);
   });
 });

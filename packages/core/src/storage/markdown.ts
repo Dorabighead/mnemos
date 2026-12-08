@@ -7,11 +7,12 @@ export interface ParsedMarkdown {
 
 /** DRY single source for YAML Frontmatter parsing & serialization. */
 export function parseMarkdownNote(raw: string): ParsedMarkdown {
-  if (raw.startsWith("---")) {
-    const endIdx = raw.indexOf("\n---", 3);
+  const clean = raw.replace(/^\uFEFF/, "");
+  if (clean.startsWith("---")) {
+    const endIdx = clean.indexOf("\n---", 3);
     if (endIdx !== -1) {
-      const fmRaw = raw.slice(3, endIdx).trim();
-      const body = raw.slice(endIdx + 4).trim();
+      const fmRaw = clean.slice(3, endIdx).trim();
+      const body = clean.slice(endIdx + 4).trim();
       try {
         const parsed = YAML.parse(fmRaw);
         return {

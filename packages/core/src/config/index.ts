@@ -21,6 +21,14 @@ export function ensureInside(baseDir: string, targetPath: string): string {
 export function resolveConfigPath(explicit?: string): string {
   if (explicit) return path.resolve(explicit);
   if (process.env.MNEMOS_CONFIG) return path.resolve(process.env.MNEMOS_CONFIG);
+  let dir = process.cwd();
+  for (let i = 0; i < 4; i++) {
+    const candidate = path.join(dir, "config.yaml");
+    if (fs.existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
   return path.resolve(process.cwd(), "config.yaml");
 }
 

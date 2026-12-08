@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -5,12 +6,13 @@ import {
   OpenAICompatibleClient,
   StateDB,
   buildGraphPayload,
+  distillMarkdownWithLLM,
   findShortestPath,
   loadConfig,
   recordCardFeedback,
   weaveSemanticEdges,
 } from "@mnemos/core";
-import type { MnemosConfig } from "@mnemos/shared";
+import type { MnemosConfig, TraitCategory } from "@mnemos/shared";
 
 export function createApiApp(config: MnemosConfig, db: StateDB): Hono {
   const app = new Hono();
@@ -81,6 +83,106 @@ export function createApiApp(config: MnemosConfig, db: StateDB): Hono {
     return c.json(res);
   });
 
+  app.get("/api/profile/traits", (c) => {
+    let traits = db.listPersonalTraits();
+    if (traits.length === 0) {
+      db.upsertPersonalTrait({
+        traitId: "trait-taste-no-slop",
+        category: "taste",
+        content: "反感 AI 味暗黑风（拒绝蓝黑底、霓虹发光与毛玻璃），偏好纯中性克制极简界面",
+        source: "distilled",
+      });
+      db.upsertPersonalTrait({
+        traitId: "trait-eng-dry",
+        category: "workflow",
+        content: "代码架构坚持严格解耦（Port/Adapter）与 DRY 单一真相源，优先全栈 TypeScript",
+        source: "distilled",
+      });
+      db.upsertPersonalTrait({
+        traitId: "trait-chat-direct",
+        category: "chat_style",
+        content: "沟通喜欢直给结论与真实架构权衡，反感敷衍和空壳实现",
+        source: "distilled",
+      });
+      traits = db.listPersonalTraits();
+    }
+    return c.json({ traits });
+  });
+
+  app.post("/api/profile/traits", async (c) => {
+    const body = (await c.req.json()) as {
+      category: TraitCategory;
+      content: string;
+      source?: string;
+    };
+    const trait = db.upsertPersonalTrait({
+      category: body.category,
+      content: body.content.trim(),
+      source: body.source ?? "manual",
+    });
+    return c.json(trait);
+  });
+
+  app.post("/api/profile/traits/:id/reinforce", (c) => {
+    db.reinforcePersonalTrait(c.req.param("id"));
+    return c.json({ ok: true });
+  });
+
+  app.delete("/api/profile/traits/:id", (c) => {
+    db.deletePersonalTrait(c.req.param("id"));
+    return c.json({ ok: true });
+  });
+
+  app.get("/api/profile/distillations", (c) => {
+    const page = Number(c.req.query("page") ?? "1");
+    const pageSize = Number(c.req.query("pageSize") ?? "1");
+    return c.json(db.getDistillationPage(page, pageSize));
+  });
+
+  app.post("/api/profile/distillations/propose", async (c) => {
+    const body = (await c.req.json()) as { signal: string };
+    const signal = body.signal.trim();
+    if (signal.length < 2) return c.json({ error: "Signal too short" }, 400);
+
+    const prev = db.getDistillationPage(1, 1).latest;
+    const baseMd = prev?.markdown ?? "";
+    const hasApiKey = Boolean(process.env[config.evolution_service.api_key_env]);
+
+    if (hasApiKey) {
+      const llm = new OpenAICompatibleClient(config.evolution_service);
+      const distilled = await distillMarkdownWithLLM(llm, baseMd, signal);
+      const draft = db.appendDistillationVersion({
+        status: "draft",
+        trigger: `AI 蒸馏提议 · ${distilled.trigger}`,
+        markdown: distilled.markdown,
+      });
+      return c.json(draft);
+    }
+
+    const fallbackMd = baseMd
+      ? `${baseMd.trim()}\n- ${signal}`
+      : `# 个人原则摘要\n\n- ${signal}`;
+    const draft = db.appendDistillationVersion({
+      status: "draft",
+      trigger: "待评审 · 新原则草稿",
+      markdown: fallbackMd,
+    });
+    return c.json(draft);
+  });
+
+  app.post("/api/profile/distillations/:version/accept", async (c) => {
+    const version = Number(c.req.param("version"));
+    const body = (await c.req.json().catch(() => ({}))) as { markdown?: string };
+    const accepted = db.acceptDistillationDraft(version, body.markdown);
+    return c.json(accepted);
+  });
+
+  app.post("/api/profile/distillations/:version/discard", (c) => {
+    const version = Number(c.req.param("version"));
+    db.discardDistillationDraft(version);
+    return c.json({ ok: true });
+  });
+
   app.post("/api/action/weave", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { cardId?: string };
     const llm = new OpenAICompatibleClient(config.evolution_service);
@@ -99,7 +201,7 @@ export function createApiApp(config: MnemosConfig, db: StateDB): Hono {
   return app;
 }
 
-if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, "/")}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = loadConfig();
   const db = new StateDB(config);
   const app = createApiApp(config, db);

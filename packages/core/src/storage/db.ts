@@ -1,6 +1,14 @@
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import type { Card, MnemosConfig, SemanticEdge } from "@mnemos/shared";
+import type {
+  Card,
+  DistillationPage,
+  DistillationVersion,
+  MnemosConfig,
+  PersonalTrait,
+  SemanticEdge,
+  TraitCategory,
+} from "@mnemos/shared";
 import { ensureLocalStateDir } from "../config/index.js";
 import type { GraphStorePort } from "../ports/index.js";
 import { utcNowIso } from "./markdown.js";
@@ -43,6 +51,13 @@ CREATE TABLE IF NOT EXISTS graph_edges (
   PRIMARY KEY (src_id, dst_id, edge_type)
 );
 
+CREATE TABLE IF NOT EXISTS embeddings (
+  card_id TEXT PRIMARY KEY,
+  model TEXT NOT NULL,
+  vec_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS recall_events (
   recall_id TEXT PRIMARY KEY,
   card_id TEXT NOT NULL,
@@ -52,6 +67,25 @@ CREATE TABLE IF NOT EXISTS recall_events (
   reward REAL,
   evidence TEXT,
   resolved_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS personal_traits (
+  trait_id TEXT PRIMARY KEY,
+  category TEXT NOT NULL,
+  content TEXT NOT NULL,
+  confidence REAL NOT NULL DEFAULT 0.85,
+  evidence_count INTEGER NOT NULL DEFAULT 1,
+  source TEXT NOT NULL DEFAULT 'manual',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS distillation_versions (
+  version INTEGER PRIMARY KEY AUTOINCREMENT,
+  status TEXT NOT NULL DEFAULT 'accepted',
+  trigger_text TEXT NOT NULL,
+  markdown TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
 );
 `;
 
@@ -71,6 +105,7 @@ function sleepSync(ms: number): void {
 export class StateDB implements GraphStorePort {
   public readonly dbPath: string;
   public readonly lockPath: string;
+  public hasFts5 = false;
 
   constructor(private readonly config: MnemosConfig) {
     const dirs = ensureLocalStateDir(config);
@@ -144,11 +179,58 @@ export class StateDB implements GraphStorePort {
         db.exec(
           "CREATE VIRTUAL TABLE IF NOT EXISTS cards_fts USING fts5(card_id UNINDEXED, title_tok, tags_tok, body_tok);",
         );
+        this.hasFts5 = true;
       } catch {
         db.exec(
           "CREATE TABLE IF NOT EXISTS cards_fts (card_id TEXT PRIMARY KEY, title_tok TEXT, tags_tok TEXT, body_tok TEXT);",
         );
+        this.hasFts5 = false;
       }
+    });
+  }
+
+  public searchFts5(
+    matchExpr: string,
+    limit = 20,
+  ): Array<{ cardId: string; bm25Score: number }> {
+    if (!this.hasFts5 || !matchExpr.trim()) return [];
+    return this.readOnly((db) => {
+      try {
+        const rows = db
+          .prepare(
+            `SELECT card_id, bm25(cards_fts, 0.0, 5.0, 3.0, 1.0) AS raw_bm25
+             FROM cards_fts
+             WHERE cards_fts MATCH ?
+             ORDER BY raw_bm25 ASC
+             LIMIT ?`,
+          )
+          .all(matchExpr, Math.floor(limit)) as Array<{ card_id: string; raw_bm25: number }>;
+        return rows.map((r) => ({
+          cardId: String(r.card_id),
+          bm25Score: Math.max(0.01, -Number(r.raw_bm25 ?? 0)),
+        }));
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  public upsertEmbedding(cardId: string, model: string, vec: number[]): void {
+    const now = utcNowIso();
+    this.writeTx((db) => {
+      db.prepare(
+        "INSERT OR REPLACE INTO embeddings (card_id, model, vec_json, updated_at) VALUES (?, ?, ?, ?)",
+      ).run(cardId, model, JSON.stringify(vec), now);
+    });
+  }
+
+  public getAllEmbeddings(): Map<string, number[]> {
+    return this.readOnly((db) => {
+      const rows = db.prepare("SELECT card_id, vec_json FROM embeddings").all() as Array<{
+        card_id: string;
+        vec_json: string;
+      }>;
+      return new Map(rows.map((r) => [String(r.card_id), JSON.parse(String(r.vec_json)) as number[]]));
     });
   }
 
@@ -357,6 +439,189 @@ export class StateDB implements GraphStorePort {
         "UPDATE graph_edges SET feedback_score = feedback_score + ? WHERE src_id = ? AND dst_id = ? AND edge_type = ?",
       ).run(delta, source, target, edgeType);
       return { deleted: false };
+    });
+  }
+
+  public listPersonalTraits(): PersonalTrait[] {
+    return this.readOnly((db) => {
+      const rows = db
+        .prepare("SELECT * FROM personal_traits ORDER BY evidence_count DESC, updated_at DESC")
+        .all() as Array<Record<string, unknown>>;
+      return rows.map((r) => ({
+        traitId: String(r.trait_id),
+        category: String(r.category) as TraitCategory,
+        content: String(r.content),
+        confidence: Number(r.confidence ?? 0.85),
+        evidenceCount: Number(r.evidence_count ?? 1),
+        source: String(r.source ?? "manual"),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      }));
+    });
+  }
+
+  public upsertPersonalTrait(input: {
+    traitId?: string;
+    category: TraitCategory;
+    content: string;
+    confidence?: number;
+    source?: string;
+  }): PersonalTrait {
+    const now = utcNowIso();
+    const id = input.traitId ?? `trait-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    return this.writeTx((db) => {
+      const existing = db
+        .prepare("SELECT * FROM personal_traits WHERE trait_id = ?")
+        .get(id) as Record<string, unknown> | undefined;
+      if (existing) {
+        const nextCount = Number(existing.evidence_count ?? 1) + 1;
+        db.prepare(
+          "UPDATE personal_traits SET content = ?, category = ?, evidence_count = ?, updated_at = ? WHERE trait_id = ?",
+        ).run(input.content, input.category, nextCount, now, id);
+        return {
+          traitId: id,
+          category: input.category,
+          content: input.content,
+          confidence: Math.min(1, Number(existing.confidence ?? 0.85) + 0.05),
+          evidenceCount: nextCount,
+          source: String(existing.source ?? "manual"),
+          createdAt: String(existing.created_at),
+          updatedAt: now,
+        };
+      }
+      db.prepare(
+        `INSERT INTO personal_traits (trait_id, category, content, confidence, evidence_count, source, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 1, ?, ?, ?)`,
+      ).run(id, input.category, input.content, input.confidence ?? 0.85, input.source ?? "manual", now, now);
+      return {
+        traitId: id,
+        category: input.category,
+        content: input.content,
+        confidence: input.confidence ?? 0.85,
+        evidenceCount: 1,
+        source: input.source ?? "manual",
+        createdAt: now,
+        updatedAt: now,
+      };
+    });
+  }
+
+  public reinforcePersonalTrait(traitId: string): void {
+    const now = utcNowIso();
+    this.writeTx((db) => {
+      db.prepare(
+        "UPDATE personal_traits SET evidence_count = evidence_count + 1, confidence = MIN(1.0, confidence + 0.05), updated_at = ? WHERE trait_id = ?",
+      ).run(now, traitId);
+    });
+  }
+
+  public deletePersonalTrait(traitId: string): void {
+    this.writeTx((db) => {
+      db.prepare("DELETE FROM personal_traits WHERE trait_id = ?").run(traitId);
+    });
+  }
+
+  private static rowToDistillation(r: Record<string, unknown>): DistillationVersion {
+    return {
+      version: Number(r.version),
+      status: String(r.status ?? "accepted") as DistillationVersion["status"],
+      trigger: String(r.trigger_text ?? ""),
+      markdown: String(r.markdown ?? ""),
+      createdAt: String(r.created_at ?? ""),
+    };
+  }
+
+  public appendDistillationVersion(input: {
+    trigger: string;
+    markdown: string;
+    status?: "draft" | "accepted";
+    createdAt?: string;
+  }): DistillationVersion {
+    const now = input.createdAt ?? utcNowIso();
+    const status = input.status ?? "draft";
+    return this.writeTx((db) => {
+      if (status === "draft") {
+        db.prepare("UPDATE distillation_versions SET status = 'discarded' WHERE status = 'draft'").run();
+      }
+      const info = db
+        .prepare(
+          `INSERT INTO distillation_versions (status, trigger_text, markdown, created_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .run(status, input.trigger, input.markdown, now);
+      return {
+        version: Number(info.lastInsertRowid),
+        status,
+        trigger: input.trigger,
+        markdown: input.markdown,
+        createdAt: now,
+      };
+    });
+  }
+
+  public acceptDistillationDraft(version: number, editedMarkdown?: string): DistillationVersion {
+    const now = utcNowIso();
+    return this.writeTx((db) => {
+      const row = db
+        .prepare("SELECT * FROM distillation_versions WHERE version = ?")
+        .get(version) as Record<string, unknown> | undefined;
+      if (!row) throw new Error(`Distillation draft not found: v${version}`);
+      const finalMd = editedMarkdown !== undefined ? editedMarkdown : String(row.markdown ?? "");
+      db.prepare(
+        "UPDATE distillation_versions SET status = 'accepted', markdown = ?, created_at = ? WHERE version = ?",
+      ).run(finalMd, now, version);
+      return {
+        version,
+        status: "accepted",
+        trigger: String(row.trigger_text ?? ""),
+        markdown: finalMd,
+        createdAt: now,
+      };
+    });
+  }
+
+  public discardDistillationDraft(version: number): void {
+    this.writeTx((db) => {
+      db.prepare("UPDATE distillation_versions SET status = 'discarded' WHERE version = ?").run(
+        version,
+      );
+    });
+  }
+
+  public getDistillationPage(page = 1, pageSize = 1): DistillationPage {
+    return this.readOnly((db) => {
+      const safePage = Math.max(1, Math.floor(page));
+      const safeSize = Math.max(1, Math.min(20, Math.floor(pageSize)));
+      const totalRow = db
+        .prepare("SELECT COUNT(*) as cnt FROM distillation_versions WHERE status = 'accepted'")
+        .get() as { cnt: number };
+      const total = Number(totalRow?.cnt ?? 0);
+      const totalPages = Math.max(1, Math.ceil(total / safeSize));
+      const latestRow = db
+        .prepare(
+          "SELECT * FROM distillation_versions WHERE status = 'accepted' ORDER BY version DESC LIMIT 1",
+        )
+        .get() as Record<string, unknown> | undefined;
+      const draftRow = db
+        .prepare(
+          "SELECT * FROM distillation_versions WHERE status = 'draft' ORDER BY version DESC LIMIT 1",
+        )
+        .get() as Record<string, unknown> | undefined;
+      const offset = (safePage - 1) * safeSize;
+      const rows = db
+        .prepare(
+          "SELECT * FROM distillation_versions WHERE status = 'accepted' ORDER BY version DESC LIMIT ? OFFSET ?",
+        )
+        .all(safeSize, offset) as Array<Record<string, unknown>>;
+      return {
+        latest: latestRow && latestRow.version != null ? StateDB.rowToDistillation(latestRow) : null,
+        pendingDraft: draftRow && draftRow.version != null ? StateDB.rowToDistillation(draftRow) : null,
+        items: rows.map((r) => StateDB.rowToDistillation(r)),
+        page: safePage,
+        pageSize: safeSize,
+        total,
+        totalPages,
+      };
     });
   }
 }

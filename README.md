@@ -5,7 +5,8 @@
 **让你的 AI 真正记住踩过的坑——本地优先、跨工具通用的长期记忆与自进化知识库**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](pyproject.toml)
+[![Node 22+](https://img.shields.io/badge/Node-22%2B-339933.svg)](package.json)
+[![TypeScript](https://img.shields.io/badge/TypeScript-Monorepo-3178C6.svg)](pnpm-workspace.yaml)
 [![Protocol: MCP](https://img.shields.io/badge/Protocol-MCP-8B5CF6.svg)](#mcp-工具参考)
 
 [为什么做](#为什么做-mnemos) · [架构与流程](#整体架构与运行机制) · [知识图谱可视化](#知识图谱可视化) · [算法与论文映射](#核心模块与算法映射) · [详细使用指南](#详细使用指南) · [MCP 工具参考](#mcp-工具参考) · [路线图](#路线图)
@@ -110,7 +111,7 @@
 ```bash
 git clone https://github.com/Dorabighead/mnemos.git
 cd mnemos
-uv sync                              # 或: pip install -e .
+pnpm install
 cp config.example.yaml config.yaml
 ```
 
@@ -144,12 +145,16 @@ evolution_service:                          # 后台 LangGraph 反思与跨会�
   evaluator: "builtin"                      # builtin（默认）| agentscope（可选 EvaluatorPort 插件）
 ```
 
-### Step 2：环境体检与首次建索引
+### Step 2：环境体检、首次扫描与启动独立前后端工作台
 
 ```bash
-mnemos doctor          # 检查纯本地 WAL、Git 保护、白名单路径、jieba 分词与可选 Ollama 状态
-mnemos scan            # SHA-256 增量扫描、构建索引并刷新 _INDEX.md 总览导航
-mnemos recall "fts5"   # 终端实测两阶段召回效果
+pnpm --filter @mnemos/cli dev doctor          # 检查纯本地 WAL、Git 保护、FTS5 与可选 Ollama
+pnpm --filter @mnemos/cli dev scan            # SHA-256 增量扫描、构建图谱索引并刷新 _INDEX.md
+pnpm --filter @mnemos/cli dev recall "sqlite" # 终端实测 FTS5 + Ollama RRF + MemRL 两阶段召回
+
+# 独立启动后端 API (127.0.0.1:18765) 与前端知识图谱工作台 (127.0.0.1:5173)
+pnpm dev:api
+pnpm dev:web
 ```
 
 ### Step 3：挂载 MCP 服务到你的 AI 客户端
