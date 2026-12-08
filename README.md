@@ -5,10 +5,10 @@
 **让你的 AI 真正记住踩过的坑——本地优先、跨工具通用的长期记忆与自进化知识库**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](pyproject.toml)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](pyproject.toml)
 [![Protocol: MCP](https://img.shields.io/badge/Protocol-MCP-8B5CF6.svg)](#mcp-工具参考)
 
-[为什么做](#为什么做-mnemos) · [架构与流程](#整体架构与运行机制) · [算法与论文映射](#核心模块与算法映射) · [详细使用指南](#详细使用指南) · [MCP 工具参考](#mcp-工具参考) · [路线图](#路线图)
+[为什么做](#为什么做-mnemos) · [架构与流程](#整体架构与运行机制) · [知识图谱可视化](#知识图谱可视化) · [算法与论文映射](#核心模块与算法映射) · [详细使用指南](#详细使用指南) · [MCP 工具参考](#mcp-工具参考) · [路线图](#路线图)
 
 </div>
 
@@ -63,7 +63,23 @@
    - **区 1 · 用户原 Vault 目录树（SSOT · Git 保护）**：AI 禁止直接裸写；只有通过 **`mnemos keep`**（预览 Diff）或**后台 MemRSI 回归门控**的高质量卡片，才按你的**原目录路由规则**原生合入（新建笔记或非破坏性追加区块），每次合入自动 `filelock` Git 提交，随时一键 `git revert`。
    - **区 2 · `.mnemos-drafts/`（暂存草稿隔离区 · 14 天 TTL）**：承接所有未验证提议（附带目标原目录路由），绝不污染你的正式目录树；超 14 天未转正自动清理。
    - **区 3 · `.mnemos-state/`（纯本地盘可重建索引）**：存 `state.db`（WAL / FTS5 / Vec / Q-value）与自动收割的 `benchmarks/cases.jsonl`，严格遵循「先写原库文件 → Git 提交 → 更索引」顺序，索引随时可重建。
-   - **防目录熵增与对外展示**：每次扫描/进化自动生成多维总览导航页（**Auto-MOC `_INDEX.md`**），且底层靠 `card_id` + SHA-256 追踪（随时重排目录零丢失）；通过 `mnemos export --public` 按 `visibility: public` 过滤并二次脱敏，一键导出干净的公开静态知识库给别人展示。
+   - **防目录熵增与对外展示**：每次扫描/进化自动生成多维总览导航页（**Auto-MOC `_INDEX.md`**），且底层靠 `card_id` + SHA-256 追踪（随时重排目录零丢失）；通过 `mnemos ui` 启动本地交互式知识图谱工作台，并通过 `mnemos export --public` 按 `visibility: public` 过滤并二次脱敏，一键导出带交互知识星图的公开静态知识库。
+
+---
+
+## 知识图谱可视化
+
+`mnemos` 在不引入 Neo4j 等重型图数据库、不要求前端构建链的前提下，直接基于本地 SQLite `graph_edges` 索引与零构建 Canvas 引擎提供**三模联动**的知识图谱可视化：
+
+1. **超越单一灰线的多维语义图谱**：
+   - **节点视觉编码**：按 `card_type`（`pitfall` / `architecture` / `workflow` / `preference` / `note`）着色；半径映射 `MemRL Q-value` 与入度引用数；**虚线框**标识 `.mnemos-drafts/` 待审草稿；**半透明**标识 `valid_to != null` 的历史失效旧卡。
+   - **4 类有向关系边**：`wikilink`（实线显式引用）、`supersedes`（橙红粗箭头双时态演进链）、`derived_from`（紫色虚线因果溯源）、`semantic`（可选 Ollama 余弦近邻虚线）。
+2. **模式 A · 本地实时交互工作台（`mnemos ui` / `mnemos graph --serve`）**：
+   - 仅绑定 `127.0.0.1`，支持类型/边类型/草稿/历史失效/最低 `Q-value` 过滤、**双时态时间轴滑块**（拖动日期回放知识演化）、侧边抽屉直接预览 Markdown 原文与演化链、图形化审批草稿（`Keep` / `Discard`）与打分（`+1` / `-1`），以及 `obsidian://` 一键跳转原文。
+3. **模式 B · 单文件离线导出 & 公开站点集成（`mnemos graph --export` / `mnemos export --public`）**：
+   - 将脱敏图谱内嵌进单个独立 HTML 文件，双击浏览器即看，且自动作为公开知识库首页的知识星图。
+4. **模式 C · SQLite 五层防死锁保障**：
+   - `WAL` 读写分离 + `isolation_level=None` 强制 `BEGIN IMMEDIATE` + `busy_timeout=5000` + 跨进程 `filelock` 写锁串行化 + 事务外耗时计算与纯本地盘体检，确保 `serve` / `ui` / `scan` / `evolve` 并发运行时零死锁。
 
 ---
 
@@ -87,7 +103,7 @@
 
 ## 详细使用指南
 
-> 当前处于 **Stage 0（架构与接口定稿）**，以下命令与配置为 Stage 1–2 目标接口规范。
+> 已完成 **Stage 1（单进程 MCP 底座 + 三区隔离 + 检索与 MemRL + 交互式知识图谱工作台）** 与 **Stage 2 进化评测核心骨架**。
 
 ### Step 1：安装与配置 `config.yaml`
 
@@ -177,9 +193,11 @@ mnemos evolve --once
 mnemos evolve --daemon --cron "0 3 * * *"
 ```
 
-#### 一键脱敏导出公开知识库（给别人展示）
+#### 知识图谱可视化与公开展示
 ```bash
-mnemos export --public --out ./public-wiki   # 仅导出 visibility: public 笔记，二次脱敏 + 生成清晰导航
+mnemos ui                                     # 启动本地 127.0.0.1 交互式知识图谱工作台
+mnemos graph --export ./knowledge-graph.html  # 导出单文件离线交互式知识图谱 HTML
+mnemos export --public --out ./public-wiki    # 仅导出 visibility: public 笔记，二次脱敏 + 内嵌知识图谱
 ```
 
 ---
@@ -191,6 +209,7 @@ mnemos export --public --out ./public-wiki   # 仅导出 visibility: public 笔�
 | **`knowledge.*`** *(只读)* | `search` | `query`, `card_types?`, `limit=5` | Stage 1 混合初筛 + Stage 2 `MemRL` Q-value 重排 |
 | | `read` | `card_id` | 读取卡片原文，返回 `recall_id` 并自动写入 `recall_events` |
 | | `related` | `card_id` | 查看 `A-MEM` 双向互链与 `Zep` 演进历史链 |
+| | `graph` | `center_id?`, `depth=2`, `include_superseded=False`, `include_drafts=False` | 返回全局或 N 跳局部知识图谱（节点 + 有向边 + 时间轴） |
 | | `list_recent` | `limit=10` | 按时间列出近期活跃经验卡 |
 | | `stats` | — | 返回索引规模、草稿数、向量引擎状态（Ollama / FTS5） |
 | **`feedback.*`** *(受控写)* | `check_similar` | `summary`, `card_type` | 捞出 Top-3 相似旧卡，供大模型判别四态 |
@@ -203,9 +222,9 @@ mnemos export --public --out ./public-wiki   # 仅导出 visibility: public 笔�
 
 ## 路线图
 
-- [ ] **Stage 1 · 前台 Skill + 单进程 MCP 底座**：三区隔离与原库路由合入（Git SSOT）、Auto-MOC `_INDEX.md`、`jieba + FTS5`、单进程 10 工具（`stdio` + `--readonly`）、前置 Skill + `AGENTS.md` 模板、脱敏/`A-MAC`/`check_similar`/14 天暂存隔离、`MemRL` 两阶段重排与 CLI
-- [ ] **Stage 2 · 后台 LangGraph 进化与回归评测服务**：本地 Ollama + `sqlite-vec` 混合检索、Auto-Harvest 自动收割 `benchmarks/cases.jsonl`、LangGraph 4 节点状态图 + `api / cli_agent` 双执行器适配、`Reflector` 规则 Diff 与门控合入
-- [ ] **Stage 3 · 视图展示与生态扩展**：`mnemos export --public` 一键脱敏公开站点导出、加固本地 HTTP 传输（`127.0.0.1` + `Origin 403` + Bearer Token）、`EvaluatorPort` 对接 `AgentScope GeneralEvaluator`
+- [x] **Stage 1 · 前台 Skill + 单进程 MCP 底座 + 知识图谱可视化**：三区隔离与原库路由合入（Git SSOT）、Auto-MOC `_INDEX.md`、`jieba + FTS5`、SQLite 五层防死锁、单进程 11 工具（含 `knowledge.graph`、`stdio` + `--readonly`）、前置 Skill + `AGENTS.md` 模板、脱敏/`A-MAC`/`check_similar`/14 天暂存隔离、`MemRL` 两阶段重排、本地交互式图谱工作台（`mnemos ui`）与单文件离线 HTML 导出
+- [x] **Stage 2 · 后台进化与回归评测核心**：可选本地 Ollama 混合检索、Auto-Harvest 自动收割 `benchmarks/cases.jsonl`、4 节点进化工作流（`Score → Reflect → Harness Eval → Git Gate`）+ `api / cli_agent` 双执行器适配
+- [x] **Stage 3 · 视图展示与公开导出**：`mnemos export --public` 一键脱敏公开站点导出（内嵌交互式知识星图）、`EvaluatorPort` 插件协议（可对接 `AgentScope GeneralEvaluator`）
 
 ---
 

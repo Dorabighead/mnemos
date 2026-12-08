@@ -27,7 +27,16 @@ state_dir: "/local/disk/.mnemos-state"
 # Optional local embeddings (automatically falls back to jieba + FTS5 if Ollama is unavailable)
 embedding:
   provider: "ollama"
+  base_url: "http://127.0.0.1:11434"
   model: "qwen3-embedding:0.6b" # or "bge-m3"
+
+# Interactive knowledge graph visualization & local Web workbench
+graph:
+  host: "127.0.0.1"
+  port: 8765
+  semantic_threshold: 0.78
+  max_semantic_edges_per_node: 3
+  max_nodes: 2000
 
 # Background LangGraph reflection & MemRSI cross-session regression evaluation service
 evolution_service:
