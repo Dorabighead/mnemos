@@ -679,4 +679,33 @@ export class StateDB implements GraphStorePort {
       });
     });
   }
+
+  /** Record a card read event in recall_events and increment cards.recall_count. */
+  public recordRecall(cardId: string, query = ""): string {
+    const now = utcNowIso();
+    const recallId = `rec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    this.writeTx((db) => {
+      db.prepare(
+        `INSERT INTO recall_events (recall_id, card_id, query, recalled_at)
+         VALUES (?, ?, ?, ?)`,
+      ).run(recallId, cardId, query, now);
+      db.prepare("UPDATE cards SET recall_count = recall_count + 1 WHERE card_id = ?").run(cardId);
+    });
+    return recallId;
+  }
+
+  /** Check whether a card has been read via knowledge.read within the last N hours. */
+  public hasRecentRecall(cardId: string, hours = 24): boolean {
+    const cutoff = new Date(Date.now() - hours * 3_600_000).toISOString();
+    return this.readOnly((db) => {
+      const row = db
+        .prepare(
+          `SELECT 1 AS hit FROM recall_events
+           WHERE card_id = ? AND outcome IS NULL AND recalled_at >= ?
+           LIMIT 1`,
+        )
+        .get(cardId, cutoff) as { hit?: number } | undefined;
+      return Boolean(row && row.hit === 1);
+    });
+  }
 }

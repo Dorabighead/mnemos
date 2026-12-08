@@ -24,4 +24,5 @@ export * from "./agents/critic-agent.js";
 export * from "./agents/distiller-agent.js";
 export * from "./agents/orchestrator.js";
 export * from "./graph/ai-weaver.js";
+export * from "./graph/export-html.js";
 export * from "./graph/query.js";

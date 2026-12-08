@@ -356,11 +356,17 @@ export function createApiApp(
   return app;
 }
 
+export function startApiServer(config: MnemosConfig, db: StateDB, enableWatcher = true): { port: number; url: string } {
+  const app = createApiApp(config, db, { enableWatcher });
+  const port = config.graph.port;
+  const url = `http://127.0.0.1:${port}`;
+  console.log(`mnemos-api listening on ${url} (watcher + SSE ${enableWatcher ? "enabled" : "disabled"})`);
+  serve({ fetch: app.fetch, hostname: "127.0.0.1", port });
+  return { port, url };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = loadConfig();
   const db = new StateDB(config);
-  const app = createApiApp(config, db, { enableWatcher: true });
-  const port = config.graph.port;
-  console.log(`mnemos-api listening on http://127.0.0.1:${port} (watcher + SSE enabled)`);
-  serve({ fetch: app.fetch, hostname: "127.0.0.1", port });
+  startApiServer(config, db, true);
 }

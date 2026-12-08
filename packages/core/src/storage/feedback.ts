@@ -12,9 +12,21 @@ export function recordCardFeedback(
   cardId: string,
   reward: number,
   evidence: string,
-): { cardId: string; qValue: number; harvested: boolean } {
+  opts?: { requireRecentRead?: boolean; recentHours?: number },
+): { cardId: string; qValue: number; harvested: boolean; applied: boolean; reason?: string } {
   const card = db.getCard(cardId);
   if (!card) throw new Error(`Card not found: ${cardId}`);
+
+  if (opts?.requireRecentRead && !db.hasRecentRecall(cardId, opts.recentHours ?? 24)) {
+    return {
+      cardId,
+      qValue: card.qValue,
+      harvested: false,
+      applied: false,
+      reason: "card_not_recently_read",
+    };
+  }
+
   const newQ = updateMemRLQValue(card.qValue, reward);
   db.applyCardReward(cardId, newQ, reward, evidence);
 
@@ -34,5 +46,5 @@ export function recordCardFeedback(
     harvested = true;
   }
 
-  return { cardId, qValue: newQ, harvested };
+  return { cardId, qValue: newQ, harvested, applied: true };
 }

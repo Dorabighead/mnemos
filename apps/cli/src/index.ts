@@ -1,9 +1,13 @@
+#!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import type { MnemosConfig } from "@mnemos/shared";
 import {
   OllamaEmbeddingClient,
   StateDB,
   createLLMClient,
+  exportGraphHtml,
   exportPublicWiki,
   gcExpiredDrafts,
   hybridSearchCards,
@@ -17,96 +21,139 @@ import {
   scanVaultAndDrafts,
   startEvolutionDaemon,
 } from "@mnemos/core";
+import { startApiServer } from "@mnemos/api";
+import { startMcpServer } from "@mnemos/mcp";
 
-async function main(): Promise<void> {
-  const [, , cmd = "help", ...rest] = process.argv;
-  if (cmd === "help" || cmd === "--help") {
-    console.log(
-      [
-        "mnemos CLI (TypeScript Monorepo)",
-        "Commands:",
-        "  doctor                                    环境体检（本地盘 WAL / Git / Ollama）",
-        "  scan                                      增量扫描 Vault & 草稿并刷新 _INDEX.md",
-        "  recall <query>                            混合检索（FTS5 + Ollama RRF + MemRL）",
-        "  drafts                                    查看暂存草稿与剩余 TTL",
-        "  keep <cardId>                             按路由合入原 Vault 并 Git 提交",
-        "  rate <cardId> <+1|-1>                     MemRL 打分（负分自动收割回归用例）",
-        "  gc                                        清理过期草稿",
-        "  evolve [--daemon] [--interval 60] [--auto-promote]  执行或定时守护自我进化",
-        "  export --public --out <dir>               脱敏导出公开知识库与图谱 JSON",
-      ].join("\n"),
-    );
-    return;
+export interface CliDeps {
+  loadConfig?: () => MnemosConfig;
+  startMcp?: (readonly: boolean) => Promise<void>;
+  startUi?: (config: MnemosConfig, db: StateDB) => { port: number; url: string };
+}
+
+export async function runCli(argv: string[], deps?: CliDeps): Promise<unknown> {
+  const [cmd = "help", ...rest] = argv;
+  if (cmd === "help" || cmd === "--help" || cmd === "-h") {
+    const help = [
+      "mnemos CLI (TypeScript Monorepo)",
+      "Commands:",
+      "  doctor                                              环境体检（本地盘 WAL / Git / Ollama）",
+      "  scan                                                增量扫描 Vault & 草稿并刷新 _INDEX.md",
+      "  recall <query>                                      混合检索（FTS5 + Ollama RRF + MemRL）",
+      "  drafts                                              查看暂存草稿与剩余 TTL",
+      "  keep <cardId>                                       按路由合入原 Vault 并 Git 提交",
+      "  rate <cardId> <+1|-1>                               MemRL 打分（负分自动收割回归用例）",
+      "  gc                                                  清理过期草稿",
+      "  serve [--readonly]                                  启动单进程 stdio MCP 服务",
+      "  ui                                                  启动本地 API 与知识图谱工作台入口",
+      "  graph --export <file>                               导出单文件离线脱敏知识图谱 HTML",
+      "  evolve [--once] [--daemon] [--interval 60] [--auto-promote]  执行或定时守护多智能体自进化",
+      "  export --public --out <dir>                         脱敏导出公开知识库与图谱 JSON",
+    ].join("\n");
+    return { help };
   }
 
-  const config = loadConfig();
+  if (cmd === "serve") {
+    const readonly = rest.includes("--readonly");
+    if (deps?.startMcp) {
+      await deps.startMcp(readonly);
+    } else {
+      await startMcpServer(readonly);
+    }
+    return { command: "serve", readonly };
+  }
+
+  const config = (deps?.loadConfig ?? loadConfig)();
 
   if (cmd === "doctor") {
     const cloudRisk = isCloudSyncPath(config.state_dir);
     const db = cloudRisk ? null : new StateDB(config);
     const ollamaOk = await new OllamaEmbeddingClient().isAvailable();
-    console.log(
-      JSON.stringify(
-        {
-          vaultRootExists: fs.existsSync(path.resolve(config.vault.root)),
-          vaultIsGit: fs.existsSync(path.join(path.resolve(config.vault.root), ".git")),
-          stateDirLocalOk: !cloudRisk,
-          sqliteJournalMode: db?.getJournalMode() ?? "blocked",
-          fts5Available: db?.hasFts5 ?? false,
-          ollamaAvailable: ollamaOk,
-          evolutionExecutor: config.evolution_service.executor,
-          model: config.evolution_service.model,
-        },
-        null,
-        2,
-      ),
-    );
-    return;
+    return {
+      vaultRootExists: fs.existsSync(path.resolve(config.vault.root)),
+      vaultIsGit: fs.existsSync(path.join(path.resolve(config.vault.root), ".git")),
+      stateDirLocalOk: !cloudRisk,
+      sqliteJournalMode: db?.getJournalMode() ?? "blocked",
+      fts5Available: db?.hasFts5 ?? false,
+      ollamaAvailable: ollamaOk,
+      evolutionExecutor: config.evolution_service.executor,
+      model: config.evolution_service.model,
+    };
   }
 
   const db = new StateDB(config);
 
+  if (cmd === "ui") {
+    const srv = deps?.startUi ? deps.startUi(config, db) : startApiServer(config, db, true);
+    return {
+      command: "ui",
+      apiUrl: srv.url,
+      webHint: "Web UI dev server: http://127.0.0.1:5173 (run `pnpm dev` to start both API & Web)",
+    };
+  }
+
   if (cmd === "scan") {
-    console.log(JSON.stringify(scanVaultAndDrafts(config, db), null, 2));
-  } else if (cmd === "recall") {
-    console.log(JSON.stringify(await hybridSearchCards(db, rest.join(" ")), null, 2));
-  } else if (cmd === "drafts") {
-    console.log(JSON.stringify(listDrafts(config), null, 2));
-  } else if (cmd === "keep" && rest[0]) {
-    console.log(JSON.stringify(promoteDraftToVault(config, db, rest[0]), null, 2));
-  } else if (cmd === "rate" && rest[0] && rest[1]) {
+    return scanVaultAndDrafts(config, db);
+  }
+  if (cmd === "recall") {
+    return await hybridSearchCards(db, rest.join(" "));
+  }
+  if (cmd === "drafts") {
+    return listDrafts(config);
+  }
+  if (cmd === "keep" && rest[0]) {
+    return promoteDraftToVault(config, db, rest[0]);
+  }
+  if (cmd === "rate" && rest[0] && rest[1]) {
     const reward = rest[1] === "+1" || rest[1] === "1" ? 1.0 : -1.0;
-    console.log(
-      JSON.stringify(recordCardFeedback(config, db, rest[0], reward, `cli:${rest[1]}`), null, 2),
-    );
-  } else if (cmd === "gc") {
-    console.log(JSON.stringify({ removed: gcExpiredDrafts(config) }, null, 2));
-  } else if (cmd === "evolve") {
+    return recordCardFeedback(config, db, rest[0], reward, `cli:${rest[1]}`);
+  }
+  if (cmd === "gc") {
+    return { removed: gcExpiredDrafts(config) };
+  }
+  if (cmd === "graph") {
+    const expIdx = rest.indexOf("--export");
+    const outFile = expIdx >= 0 ? rest[expIdx + 1] : undefined;
+    if (!outFile) throw new Error("Usage: mnemos graph --export <file.html>");
+    return exportGraphHtml(config, db, outFile);
+  }
+  if (cmd === "evolve") {
     const llm = createLLMClient(config);
     const autoPromote = rest.includes("--auto-promote");
-    if (rest.includes("--daemon")) {
+    if (rest.includes("--daemon") && !rest.includes("--once")) {
       const idx = rest.indexOf("--interval");
       const intervalMinutes = idx >= 0 ? Number(rest[idx + 1] ?? "60") : 60;
-      console.log(`mnemos evolution daemon started (every ${intervalMinutes} min, Ctrl+C to stop)`);
       startEvolutionDaemon(config, db, { intervalMinutes, llm, autoPromote });
-      return;
+      return { command: "evolve", mode: "daemon", intervalMinutes };
     }
     if (llm) {
-      console.log(
-        JSON.stringify(await runMultiAgentEvolution(config, db, { llm, autoPromote }), null, 2),
-      );
-    } else {
-      console.log(JSON.stringify(await runEvolutionOnce(config, db, { llm, autoPromote }), null, 2));
+      return await runMultiAgentEvolution(config, db, { llm, autoPromote });
     }
-  } else if (cmd === "export") {
+    return await runEvolutionOnce(config, db, { llm, autoPromote });
+  }
+  if (cmd === "export") {
     const outIdx = rest.indexOf("--out");
     const outDir = outIdx >= 0 ? rest[outIdx + 1] : "./public-wiki";
     if (!outDir) throw new Error("Missing --out <dir>");
-    console.log(JSON.stringify(exportPublicWiki(config, db, outDir), null, 2));
-  } else {
-    console.error(`Unknown command: ${cmd}`);
+    return exportPublicWiki(config, db, outDir);
+  }
+
+  throw new Error(`Unknown command: ${cmd}`);
+}
+
+async function main(): Promise<void> {
+  try {
+    const result = await runCli(process.argv.slice(2));
+    if (result && typeof result === "object" && "help" in result) {
+      console.log((result as { help: string }).help);
+    } else if (result !== undefined) {
+      console.log(JSON.stringify(result, null, 2));
+    }
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
 }
 
-void main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  void main();
+}

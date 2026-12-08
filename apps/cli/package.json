@@ -3,13 +3,19 @@
   "version": "0.3.0",
   "private": true,
   "type": "module",
+  "bin": {
+    "mnemos": "./dist/index.js"
+  },
   "scripts": {
     "dev": "tsx src/index.ts",
+    "build": "tsc --noEmit false --outDir dist --rootDir src",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@mnemos/api": "workspace:*",
     "@mnemos/core": "workspace:*",
+    "@mnemos/mcp": "workspace:*",
     "@mnemos/shared": "workspace:*"
   },
   "devDependencies": {

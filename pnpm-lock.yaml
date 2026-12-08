@@ -42,9 +42,15 @@ importers:
 
   apps/cli:
     dependencies:
+      '@mnemos/api':
+        specifier: workspace:*
+        version: link:../api
       '@mnemos/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@mnemos/mcp':
+        specifier: workspace:*
+        version: link:../mcp
       '@mnemos/shared':
         specifier: workspace:*
         version: link:../../packages/shared

@@ -51,7 +51,7 @@
 
   <rect x="54" y="316" width="230" height="82" rx="8" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.1"/>
   <text x="68" y="338" font-size="12.5" font-weight="700" fill="#1D4ED8">Knowledge Service</text>
-  <text x="68" y="358" font-size="11" fill="#475569">• jieba + FTS5 / Ollama RRF</text>
+  <text x="68" y="358" font-size="11" fill="#475569">• CJK 双字切分 + FTS5 / Ollama RRF</text>
   <text x="68" y="376" font-size="11" fill="#475569">• MemRL Q-value 重排 (±30%)</text>
   <text x="68" y="392" font-size="10.5" fill="#2563EB">• read() 自动记 recall_events</text>
 
@@ -68,7 +68,7 @@
   <rect x="574" y="274" width="510" height="196" rx="12" fill="#F8FAFC" stroke="#C4B5FD" stroke-width="1.5" filter="url(#sh)"/>
   <text x="594" y="300" font-size="14" font-weight="700" fill="#4C1D95">L3-B · 后台进化与视图服务（mnemos evolve / export）</text>
   <rect x="962" y="284" width="106" height="20" rx="10" fill="#EDE9FE"/>
-  <text x="1015" y="298" text-anchor="middle" font-size="10.5" font-weight="600" fill="#6D28D9">LangGraph 状态图</text>
+  <text x="1015" y="298" text-anchor="middle" font-size="10.5" font-weight="600" fill="#6D28D9">Multi-Agent ReAct</text>
 
   <rect x="592" y="316" width="230" height="82" rx="8" fill="#FFFFFF" stroke="#DDD6FE" stroke-width="1.1"/>
   <text x="606" y="338" font-size="12.5" font-weight="700" fill="#5B21B6">Evolution &amp; View Engine</text>
@@ -80,7 +80,7 @@
   <text x="850" y="338" font-size="12.5" font-weight="700" fill="#92400E">可插拔端口（Adapters）</text>
   <text x="850" y="358" font-size="11" fill="#475569">• Executor: api（OpenAI/Ollama）</text>
   <text x="850" y="376" font-size="11" fill="#475569">• Executor: cli_agent（claude/codex）</text>
-  <text x="850" y="392" font-size="10.5" fill="#B45309">• Evaluator: builtin / AgentScope</text>
+  <text x="850" y="392" font-size="10.5" fill="#B45309">• 可插拔 EvaluatorPort (MemRSI)</text>
 
   <rect x="592" y="410" width="474" height="44" rx="8" fill="#4C1D95"/>
   <text x="829" y="436" text-anchor="middle" font-size="11.5" font-weight="600" fill="#EDE9FE">GitGate &amp; Router（门控通过按原目录路由合入 + Git 提交 · 规则审批回流）</text>

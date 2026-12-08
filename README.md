@@ -191,12 +191,12 @@ mnemos gc                      # 清理超过 14 天未转正的过期草稿
 ```bash
 export MNEMOS_LLM_API_KEY="sk-..."
 
-# 手动跑一次完整反思 + 跨会话回归评测（新题有增益且老题零退步才合入原库）
+# 手动跑一次完整反思 + 跨会话回归评测（注意：门禁依赖 benchmarks/cases.jsonl，冷启动无用例时门禁只能放行，不构成零退步保证）
 # 若 config.yaml 中配置 executor: cli_agent，则自动检测本机 claude / codex 无头 CLI 执行
 mnemos evolve --once
 
-# 以守护服务模式定时运行（例如每天凌晨 3 点自动体检知识库并刷新 _INDEX.md）
-mnemos evolve --daemon --cron "0 3 * * *"
+# 以守护服务模式定时运行（默认每 60 分钟自动体检知识库并刷新 _INDEX.md）
+mnemos evolve --daemon --interval 60
 ```
 
 #### 知识图谱可视化与公开展示
@@ -213,14 +213,14 @@ mnemos export --public --out ./public-wiki    # 仅导出 visibility: public 笔
 | 命名空间 | 工具名 | 核心参数 | 作用 |
 | :--- | :--- | :--- | :--- |
 | **`knowledge.*`** *(只读)* | `search` | `query`, `card_types?`, `limit=5` | Stage 1 混合初筛 + Stage 2 `MemRL` Q-value 重排 |
-| | `read` | `card_id` | 读取卡片原文，返回 `recall_id` 并自动写入 `recall_events` |
-| | `related` | `card_id` | 查看 `A-MEM` 双向互链与 `Zep` 演进历史链 |
-| | `graph` | `center_id?`, `depth=2`, `include_superseded=False`, `include_drafts=False` | 返回全局或 N 跳局部知识图谱（节点 + 有向边 + 时间轴） |
+| | `read` | `cardId` | 读取卡片原文，写入 `recall_events` 并自增 `recall_count` |
+| | `related` | `cardId` | 查看 `A-MEM` 双向互链与 `Zep` 演进历史链 |
+| | `graph` | `centerId?`, `depth=2`, `includeSuperseded=false`, `includeDrafts=false` | 返回全局或 N 跳局部知识图谱（节点 + 有向边 + 时间轴） |
 | | `list_recent` | `limit=10` | 按时间列出近期活跃经验卡 |
 | | `stats` | — | 返回索引规模、草稿数、向量引擎状态（Ollama / FTS5） |
-| **`feedback.*`** *(受控写)* | `check_similar` | `summary`, `card_type` | 捞出 Top-3 相似旧卡，供大模型判别四态 |
-| | `propose_card` | `action`, `card_type`, `title`, `body`, `provenance`, `target_dir?` | 脱敏 + `A-MAC` 过滤后写入 `.mnemos-drafts/` |
-| | `report_outcome` | `recall_id`, `outcome`, `evidence` | 按强因果证据上报任务结果并更新 Q-value |
+| **`feedback.*`** *(受控写)* | `check_similar` | `summary`, `cardType?` | 捞出 Top-3 相似旧卡，供大模型判别四态 |
+| | `propose_card` | `action`, `cardType`, `title`, `body`, `provenance`, `targetDir?` | 脱敏 + `A-MAC` 过滤后写入 `.mnemos-drafts/` |
+| | `report_outcome` | `cardId`, `reward`, `evidence` | 仅对近 24h 内经 `knowledge.read` 读过的卡更新 Q-value（未读返回 `applied: false`） |
 | | `list_drafts` | — | 列出待审草稿、目标路由目录及剩余 TTL |
 | | `reflect_errors` | `limit=10` | 拉取高频 `Error Book` 聚类，供后台服务生成规则 Diff |
 

@@ -15,6 +15,6 @@ Use `mnemos` (`knowledge.*`) as your first lookup before proposing a plan or edi
 ## Tool Usage Pattern
 1. Call `knowledge.get_distillation()` at session start to align with the user's accepted abstract principles.
 2. Call `knowledge.search(query="<concise keywords>", limit=5)` first.
-3. Call `knowledge.read(card_id=...)` on the top 1–3 relevant hits so `recall_events` are logged automatically (keep the returned `recall_id` for later `feedback.report_outcome`).
-4. If multi-hop context is needed, call `knowledge.related(card_id=...)` or `knowledge.graph(center_id=..., depth=2)`.
-5. Treat retrieved cards as verified historical context—always cross-check against current repository files before acting.
+3. Call `knowledge.read(cardId="...")` on the top 1-3 relevant hits so `recall_events` are logged automatically (required before calling `feedback.report_outcome`).
+4. If multi-hop context is needed, call `knowledge.related(cardId="...")` or `knowledge.graph(centerId="...", depth=2)`.
+5. Treat retrieved cards as verified historical context — always cross-check against current repository files before acting.
