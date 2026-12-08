@@ -5,21 +5,25 @@
   "description": "Local-first, MCP-first AI memory and self-evolving visual knowledge graph hub (TypeScript Monorepo)",
   "packageManager": "pnpm@10.33.4",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "dev": "concurrently -n api,web \"pnpm dev:api\" \"pnpm dev:web\"",
     "dev:api": "pnpm --filter @mnemos/api dev",
     "dev:web": "pnpm --filter @mnemos/web dev",
     "dev:mcp": "pnpm --filter @mnemos/mcp dev",
+    "lint": "eslint .",
+    "smoke:llm": "tsx --experimental-sqlite scripts/smoke-llm.ts",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "build": "pnpm -r build"
   },
   "devDependencies": {
     "concurrently": "^10.1.0",
+    "eslint": "^10.16.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.3",
+    "typescript-eslint": "^8.75.0",
     "vitest": "^3.0.5"
   }
 }

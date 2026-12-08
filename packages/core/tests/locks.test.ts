@@ -70,7 +70,7 @@ describe("P1 Storage Correctness (T10, T11, T13, T14)", () => {
   });
 
   it("T13: reclaims stale lockfile held by a dead PID immediately, while respecting a live PID lock", () => {
-    const { config, db } = createEnv();
+    const { db } = createEnv();
 
     // Dead PID stale lock -> must be reclaimed well under 1 second
     fs.writeFileSync(db.lockPath, JSON.stringify({ pid: 9999999, ts: Date.now() }), "utf-8");

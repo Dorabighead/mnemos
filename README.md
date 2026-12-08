@@ -5,7 +5,7 @@
 **让你的 AI 真正记住踩过的坑——本地优先、跨工具通用的长期记忆与自进化知识库**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Node 22+](https://img.shields.io/badge/Node-22%2B-339933.svg)](package.json)
+[![Node 22.13+](https://img.shields.io/badge/Node-22.13%2B-339933.svg)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Monorepo-3178C6.svg)](pnpm-workspace.yaml)
 [![Protocol: MCP](https://img.shields.io/badge/Protocol-MCP-8B5CF6.svg)](#mcp-工具参考)
 
@@ -197,6 +197,15 @@ mnemos evolve --once
 
 # 以守护服务模式定时运行（默认每 60 分钟自动体检知识库并刷新 _INDEX.md）
 mnemos evolve --daemon --interval 60
+```
+
+#### 公司 DeepSeek 真实 LLM 冒烟验证
+在配置好公司网关地址（`base_url`）与 `model: "deepseek-chat"` 后，可执行单轮真实多智能体冒烟脚本（不修改你的真实 Vault，全部在临时目录运行）：
+```powershell
+$env:MNEMOS_LLM_API_KEY="sk-..."
+$env:MNEMOS_LLM_BASE_URL="https://api.deepseek.com/v1" # 或公司网关地址
+$env:MNEMOS_LLM_MODEL="deepseek-chat"
+pnpm smoke:llm
 ```
 
 #### 知识图谱可视化与公开展示

@@ -35,23 +35,32 @@ export function searchCards(
   const qTokens = tokenizeText(query);
   if (qTokens.length === 0) return [];
 
-  const cards = db.listCards({
-    sourceZone: opts?.includeDrafts ? undefined : "vault",
-    includeSuperseded: false,
-  });
-  const cardById = new Map(cards.map((c) => [c.cardId, c]));
-
   // Stage 1A: Try native SQLite FTS5 weighted BM25 (title 5x / tags 3x / body 1x)
+  // Batch-fetch only matched card IDs instead of loading the entire Vault body into memory (T18).
   const ftsHits = db.hasFts5
     ? db.searchFts5(buildFts5MatchExpr(query), Math.max((opts?.limit ?? 5) * 4, 20))
     : [];
 
   const stage1Map = new Map<string, number>();
+  let cardById: Map<string, ReturnType<StateDB["listCards"]>[number]>;
+
   if (ftsHits.length > 0) {
+    const fetched = db.getCardsByIds(ftsHits.map((h) => h.cardId));
+    cardById = new Map();
+    for (const [id, c] of fetched.entries()) {
+      if (c.validTo) continue;
+      if (!opts?.includeDrafts && c.sourceZone !== "vault") continue;
+      cardById.set(id, c);
+    }
     for (const fh of ftsHits) {
       if (cardById.has(fh.cardId)) stage1Map.set(fh.cardId, fh.bm25Score);
     }
   } else {
+    const cards = db.listCards({
+      sourceZone: opts?.includeDrafts ? undefined : "vault",
+      includeSuperseded: false,
+    });
+    cardById = new Map(cards.map((c) => [c.cardId, c]));
     for (const c of cards) {
       const titleLow = c.title.toLowerCase();
       const tagsLow = c.tags.join(" ").toLowerCase();
@@ -127,9 +136,10 @@ export async function hybridSearchCards(
   const vecSimMap = new Map(vecScored.map((v) => [v.cardId, v.sim]));
   const candidateIds = new Set([...ftsRank.keys(), ...vecRank.keys()]);
 
+  const candidateCards = db.getCardsByIds([...candidateIds]);
   const fused: SearchHit[] = [];
   for (const cid of candidateIds) {
-    const c = db.getCard(cid);
+    const c = candidateCards.get(cid);
     if (!c || c.validTo) continue;
     if (!opts?.includeDrafts && c.sourceZone === "draft") continue;
     if (opts?.cardTypes && opts.cardTypes.length > 0 && !opts.cardTypes.includes(c.cardType)) {

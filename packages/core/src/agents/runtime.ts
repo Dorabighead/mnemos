@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import type { LLMMessage, LLMPort } from "../ports/index.js";
+import { LLMHttpError } from "../evolution/llm-client.js";
 import { utcNowIso } from "../storage/markdown.js";
 
 export interface AgentTool<TInput = any> {
@@ -176,6 +177,9 @@ export class AgentRuntime {
           envelope = StepEnvelopeSchema.parse(raw);
           break;
         } catch (err) {
+          if (err instanceof LLMHttpError && err.status >= 400 && err.status < 500) {
+            throw err;
+          }
           lastParseErr = err;
           const msg = err instanceof Error ? err.message : String(err);
           this.trace.log({
