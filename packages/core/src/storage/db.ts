@@ -88,6 +88,18 @@ CREATE TABLE IF NOT EXISTS distillation_versions (
   markdown TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS proposal_hits (
+  fingerprint TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  approved_at TEXT NOT NULL,
+  PRIMARY KEY (fingerprint, run_id)
+);
 `;
 
 function sleepSync(ms: number): void {
@@ -123,12 +135,49 @@ export class StateDB implements GraphStorePort {
     return db;
   }
 
+  private static isPidAlive(pid: number): boolean {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      return code === "EPERM";
+    }
+  }
+
+  private tryReclaimStaleLock(staleMs = 60_000): boolean {
+    try {
+      const raw = fs.readFileSync(this.lockPath, "utf-8").trim();
+      const parsed = JSON.parse(raw) as { pid?: number; ts?: number };
+      const pidDead = typeof parsed.pid === "number" ? !StateDB.isPidAlive(parsed.pid) : true;
+      const tooOld = typeof parsed.ts === "number" ? Date.now() - parsed.ts > staleMs : true;
+      if (pidDead || tooOld) {
+        fs.rmSync(this.lockPath, { force: true });
+        return true;
+      }
+      return false;
+    } catch {
+      try {
+        const stat = fs.statSync(this.lockPath);
+        if (Date.now() - stat.mtimeMs > staleMs) {
+          fs.rmSync(this.lockPath, { force: true });
+          return true;
+        }
+      } catch {
+        return true;
+      }
+      return false;
+    }
+  }
+
   private withFileLock<T>(fn: () => T, timeoutMs = 10_000): T {
     const deadline = Date.now() + timeoutMs;
     while (true) {
       try {
         const fd = fs.openSync(this.lockPath, "wx");
         try {
+          fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, ts: Date.now() }), "utf-8");
           return fn();
         } finally {
           fs.closeSync(fd);
@@ -136,9 +185,14 @@ export class StateDB implements GraphStorePort {
         }
       } catch (err: unknown) {
         const code = (err as NodeJS.ErrnoException)?.code;
-        if (code === "EEXIST" && Date.now() < deadline) {
-          sleepSync(25);
-          continue;
+        if (code === "EEXIST") {
+          if (this.tryReclaimStaleLock()) {
+            continue;
+          }
+          if (Date.now() < deadline) {
+            sleepSync(25);
+            continue;
+          }
         }
         throw err;
       }
@@ -329,7 +383,7 @@ export class StateDB implements GraphStorePort {
       const row = db.prepare("SELECT * FROM cards WHERE card_id = ?").get(cardId) as
         | Record<string, unknown>
         | undefined;
-      return row ? StateDB.rowToCard(row) : null;
+      return row && row.card_id != null ? StateDB.rowToCard(row) : null;
     });
   }
 
@@ -706,6 +760,199 @@ export class StateDB implements GraphStorePort {
         )
         .get(cardId, cutoff) as { hit?: number } | undefined;
       return Boolean(row && row.hit === 1);
+    });
+  }
+
+  /** Batch incremental upsert in a single transaction; skips cards whose content_hash & source_zone are unchanged. */
+  public upsertCards(
+    cards: Card[],
+    tokensFn: (card: Card) => { title: string; tags: string; body: string },
+  ): { changed: number; changedIds: string[] } {
+    if (cards.length === 0) return { changed: 0, changedIds: [] };
+    return this.writeTx((db) => {
+      const existingRows = db
+        .prepare("SELECT card_id, content_hash, source_zone, rel_path, status, valid_to FROM cards")
+        .all() as Array<{
+        card_id: string;
+        content_hash: string;
+        source_zone: string;
+        rel_path: string;
+        status: string;
+        valid_to: string | null;
+      }>;
+      const existingMap = new Map(existingRows.map((r) => [String(r.card_id), r]));
+
+      const upsertStmt = db.prepare(
+        `INSERT INTO cards (
+          card_id, title, card_type, status, visibility, file_path, rel_path,
+          content_hash, body, tags_json, provenance_json, q_value, recall_count,
+          valid_from, valid_to, supersedes_id, derived_from_json,
+          created_at, updated_at, source_zone
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(card_id) DO UPDATE SET
+          title=excluded.title, card_type=excluded.card_type, status=excluded.status,
+          visibility=excluded.visibility, file_path=excluded.file_path, rel_path=excluded.rel_path,
+          content_hash=excluded.content_hash, body=excluded.body, tags_json=excluded.tags_json,
+          provenance_json=excluded.provenance_json, valid_from=excluded.valid_from,
+          valid_to=excluded.valid_to, supersedes_id=excluded.supersedes_id,
+          derived_from_json=excluded.derived_from_json, updated_at=excluded.updated_at,
+          source_zone=excluded.source_zone`,
+      );
+      const delFts = db.prepare("DELETE FROM cards_fts WHERE card_id = ?");
+      const insFts = db.prepare(
+        "INSERT INTO cards_fts (card_id, title_tok, tags_tok, body_tok) VALUES (?, ?, ?, ?)",
+      );
+
+      const changedIds: string[] = [];
+      for (const card of cards) {
+        const prev = existingMap.get(card.cardId);
+        if (
+          prev &&
+          prev.content_hash === card.contentHash &&
+          prev.source_zone === card.sourceZone &&
+          prev.rel_path === card.relPath &&
+          prev.status === card.status &&
+          (prev.valid_to ?? null) === (card.validTo ?? null)
+        ) {
+          continue;
+        }
+        upsertStmt.run(
+          card.cardId,
+          card.title,
+          card.cardType,
+          card.status,
+          card.visibility,
+          card.filePath,
+          card.relPath,
+          card.contentHash,
+          card.body,
+          JSON.stringify(card.tags),
+          JSON.stringify(card.provenance),
+          card.qValue,
+          card.recallCount,
+          card.validFrom,
+          card.validTo,
+          card.supersedesId,
+          JSON.stringify(card.derivedFrom),
+          card.createdAt,
+          card.updatedAt,
+          card.sourceZone,
+        );
+        const toks = tokensFn(card);
+        delFts.run(card.cardId);
+        insFts.run(card.cardId, toks.title, toks.tags, toks.body);
+        changedIds.push(card.cardId);
+      }
+      return { changed: changedIds.length, changedIds };
+    });
+  }
+
+  /** Remove ghost cards (plus FTS, embeddings, and incident edges) whose files no longer exist on disk. */
+  public deleteCardsNotIn(keepIds: Set<string>, sourceZone: "vault" | "draft"): string[] {
+    return this.writeTx((db) => {
+      const rows = db
+        .prepare("SELECT card_id FROM cards WHERE source_zone = ?")
+        .all(sourceZone) as Array<{ card_id: string }>;
+      const toDelete = rows.map((r) => String(r.card_id)).filter((id) => !keepIds.has(id));
+      if (toDelete.length === 0) return [];
+
+      const delCard = db.prepare("DELETE FROM cards WHERE card_id = ?");
+      const delFts = db.prepare("DELETE FROM cards_fts WHERE card_id = ?");
+      const delEmb = db.prepare("DELETE FROM embeddings WHERE card_id = ?");
+      const delEdges = db.prepare("DELETE FROM graph_edges WHERE src_id = ? OR dst_id = ?");
+
+      for (const id of toDelete) {
+        delCard.run(id);
+        delFts.run(id);
+        delEmb.run(id);
+        delEdges.run(id, id);
+      }
+      return toDelete;
+    });
+  }
+
+  /** Batch-fetch cards by IDs in a single read connection (T18). */
+  public getCardsByIds(cardIds: string[]): Map<string, Card> {
+    if (cardIds.length === 0) return new Map();
+    const unique = [...new Set(cardIds)];
+    return this.readOnly((db) => {
+      const placeholders = unique.map(() => "?").join(",");
+      const rows = db
+        .prepare(`SELECT * FROM cards WHERE card_id IN (${placeholders})`)
+        .all(...unique) as Array<Record<string, unknown>>;
+      const map = new Map<string, Card>();
+      for (const r of rows) {
+        const c = StateDB.rowToCard(r);
+        map.set(c.cardId, c);
+      }
+      return map;
+    });
+  }
+
+  public getMeta(key: string): string | null {
+    return this.readOnly((db) => {
+      const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key) as
+        | { value?: string | null }
+        | undefined;
+      return row && row.value != null ? String(row.value) : null;
+    });
+  }
+
+  public setMeta(key: string, value: string): void {
+    this.writeTx((db) => {
+      db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(key, value);
+    });
+  }
+
+  /** Harvest feedback signals strictly newer than lastRowId for watermarked Distiller triggering (T12). */
+  public listFeedbackSignalsSince(
+    lastRowId: number,
+    limit = 12,
+  ): { signals: string[]; maxRowId: number } {
+    return this.readOnly((db) => {
+      const rows = db
+        .prepare(
+          `SELECT r.rowid AS rid, r.reward, r.evidence, c.title
+           FROM recall_events r
+           LEFT JOIN cards c ON c.card_id = r.card_id
+           WHERE r.rowid > ? AND r.evidence IS NOT NULL AND TRIM(r.evidence) != ''
+           ORDER BY r.rowid ASC
+           LIMIT ?`,
+        )
+        .all(Math.floor(lastRowId), Math.max(1, Math.floor(limit))) as Array<{
+        rid: number;
+        reward: number | null;
+        evidence: string;
+        title: string | null;
+      }>;
+      let maxRowId = lastRowId;
+      const signals = rows.map((r) => {
+        if (Number(r.rid) > maxRowId) maxRowId = Number(r.rid);
+        const sign = Number(r.reward ?? 0) >= 0 ? "+1" : "-1";
+        return `[${sign}] ${r.title ?? "unknown"}: ${String(r.evidence)}`;
+      });
+      return { signals, maxRowId };
+    });
+  }
+
+  /** Record a Critic+Gate-approved proposal hit for repeat auto-promotion (T16b). */
+  public recordProposalHit(fingerprint: string, runId: string): string[] {
+    const now = utcNowIso();
+    return this.writeTx((db) => {
+      db.prepare(
+        `INSERT OR IGNORE INTO proposal_hits (fingerprint, run_id, approved_at)
+         VALUES (?, ?, ?)`,
+      ).run(fingerprint, runId, now);
+      const rows = db
+        .prepare("SELECT run_id FROM proposal_hits WHERE fingerprint = ? ORDER BY approved_at ASC")
+        .all(fingerprint) as Array<{ run_id: string }>;
+      return rows.map((r) => String(r.run_id));
+    });
+  }
+
+  public clearProposalHits(fingerprint: string): void {
+    this.writeTx((db) => {
+      db.prepare("DELETE FROM proposal_hits WHERE fingerprint = ?").run(fingerprint);
     });
   }
 }

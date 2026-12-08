@@ -90,6 +90,8 @@ export const EDGE_TYPE_META: Record<
   supersedes: { color: "#f97316", label: "替代", width: 2.6 },
 };
 
+export const CRITIC_MIN_SCORE = 0.7;
+
 export const CLOUD_SYNC_MARKERS = [
   "onedrive",
   "icloud",

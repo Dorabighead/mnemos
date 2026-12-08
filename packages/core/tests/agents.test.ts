@@ -67,6 +67,7 @@ function createTestEnv() {
       model: "deepseek-chat",
       api_key_env: "MNEMOS_LLM_API_KEY",
       evaluator: "builtin",
+      auto_promote_after: 3,
     },
   };
 
@@ -78,6 +79,8 @@ function createTestEnv() {
 describe("Multi-Agent Self-Evolution Harness", () => {
   it("runs multi-step tool calls, Critic rejection -> Reflector self-correction, Git Gate, Distiller, and JSONL Trace", async () => {
     const { config, db } = createTestEnv();
+    // Seed a negative rating so Reflector pre-check (T16) sees real work
+    recordCardFeedback(config, db, "c-bug", -1, "lock conflict recurred");
 
     let reflectorRound = 0;
     let criticRound = 0;
@@ -293,8 +296,10 @@ describe("Multi-Agent Self-Evolution Harness", () => {
     );
     scanVaultAndDrafts(config, db);
 
-    // Record human feedback so DistillerAgent triggers automatically without manual recentDistillSignals
+    // Record 3 human feedback signals so watermarked DistillerAgent triggers automatically (T12)
     recordCardFeedback(config, db, "c-bug", 1.0, "必须有可观测轨迹与自动游标");
+    recordCardFeedback(config, db, "c-fix", 1.0, "架构坚持极简解耦");
+    recordCardFeedback(config, db, "p2", -1.0, "不要写空泛建议");
 
     const wovenCardIds: string[] = [];
     let injectedMalformedOnce = false;
@@ -366,5 +371,135 @@ describe("Multi-Agent Self-Evolution Harness", () => {
     // Run 3: all 4 cards are now woven -> WeaverAgent does 0 redundant LLM calls
     await runMultiAgentEvolution(config, db, { llm, maxWeaveCards: 2 });
     expect(wovenCardIds.length).toBe(4);
+  });
+
+  it("T09, T12, T15, T16, T16b: filters hallucinated targetIds, skips Reflector when clean, guards Distiller watermark, enforces trial-promote gate, and auto-promotes repeat proposals after 3 runs", async () => {
+    const { config, db } = createTestEnv();
+
+    // Part A (T15 + T16): Clean vault -> Weaver hallucinated targetId dropped; Reflector skipped (0 LLM calls)
+    let reflectorCalls = 0;
+    const cleanLlm: LLMPort = {
+      async completeJson<T>(messages: LLMMessage[], schema: z.ZodType<T>): Promise<T> {
+        const system = messages[0]?.content ?? "";
+        if (system.includes("You are WeaverAgent")) {
+          return schema.parse({
+            type: "final",
+            thought: "emit hallucinated target",
+            result: {
+              relations: [
+                {
+                  targetId: "non-existent-ghost-id",
+                  edgeType: "solves",
+                  confidence: 0.99,
+                  reason: "hallucinated edge",
+                },
+              ],
+            },
+          });
+        }
+        if (system.includes("You are ReflectorAgent")) {
+          reflectorCalls += 1;
+          return schema.parse({ type: "final", thought: "none", result: { proposals: [] } });
+        }
+        throw new Error(`Unexpected LLM call: ${system.slice(0, 60)}`);
+      },
+    };
+
+    const cleanRun = await runMultiAgentEvolution(config, db, { llm: cleanLlm, maxWeaveCards: 2 });
+    expect(cleanRun.wovenEdges).toBe(0);
+    expect(reflectorCalls).toBe(0);
+    expect(cleanRun.distillationDraftVersion).toBeNull();
+
+    // Part B (T16b): Repeat proposal approved across 3 distinct runs -> auto-promotes on run 3!
+    // Mark c-bug low-Q so Reflector pre-check triggers
+    recordCardFeedback(config, db, "c-bug", -1, "trigger reflector");
+    // Remove benchmark file so Part B tests pure repeat-promotion threshold
+    fs.rmSync(path.join(config.state_dir, "benchmarks"), { recursive: true, force: true });
+
+    const repeatLlm: LLMPort = {
+      async completeJson<T>(messages: LLMMessage[], schema: z.ZodType<T>): Promise<T> {
+        const system = messages[0]?.content ?? "";
+        if (system.includes("You are ReflectorAgent")) {
+          return schema.parse({
+            type: "final",
+            thought: "propose stable WAL rule",
+            result: {
+              proposals: [
+                {
+                  action: "ADD",
+                  cardType: "architecture",
+                  title: "SQLite WAL 统一写入规范",
+                  body: "所有本地 SQLite 数据库统一开启 WAL 模式与 BEGIN IMMEDIATE 写事务，严禁放云盘。",
+                  supersedesId: null,
+                  derivedFrom: ["c-bug", "c-fix"],
+                  rationale: "多次独立运行均建议沉淀",
+                },
+              ],
+            },
+          });
+        }
+        if (system.includes("You are CriticAgent")) {
+          return schema.parse({
+            type: "final",
+            thought: "high quality proposal",
+            result: { approved: true, score: 0.9, regressions: [], feedback: "ok" },
+          });
+        }
+        throw new Error(`Unexpected LLM call: ${system.slice(0, 60)}`);
+      },
+    };
+
+    const r1 = await runMultiAgentEvolution(config, db, { llm: repeatLlm, autoPromote: false });
+    expect(r1.promotedIds.length).toBe(0);
+    const r2 = await runMultiAgentEvolution(config, db, { llm: repeatLlm, autoPromote: false });
+    expect(r2.promotedIds.length).toBe(0);
+    const r3 = await runMultiAgentEvolution(config, db, { llm: repeatLlm, autoPromote: false });
+    expect(r3.promotedIds.length).toBe(1);
+
+    // Part C (T09): Critic score below 0.7 threshold is rejected even if approved=true
+    const lowScoreLlm: LLMPort = {
+      async completeJson<T>(messages: LLMMessage[], schema: z.ZodType<T>): Promise<T> {
+        const system = messages[0]?.content ?? "";
+        if (system.includes("You are WeaverAgent")) {
+          return schema.parse({ type: "final", thought: "skip newly promoted card", result: { relations: [] } });
+        }
+        if (system.includes("You are ReflectorAgent")) {
+          return schema.parse({
+            type: "final",
+            thought: "propose weak rule",
+            result: {
+              proposals: [
+                {
+                  action: "ADD",
+                  cardType: "pitfall",
+                  title: "弱质量提案测试",
+                  body: "这是一个测试低分拦截门禁的提案正文内容。",
+                  supersedesId: null,
+                  derivedFrom: ["c-bug"],
+                  rationale: "test",
+                },
+              ],
+            },
+          });
+        }
+        if (system.includes("You are CriticAgent")) {
+          return schema.parse({
+            type: "final",
+            thought: "marginal score",
+            result: { approved: true, score: 0.55, regressions: [], feedback: "borderline" },
+          });
+        }
+        throw new Error(`Unexpected LLM call: ${system.slice(0, 60)}`);
+      },
+    };
+
+    const rLow = await runMultiAgentEvolution(config, db, {
+      llm: lowScoreLlm,
+      maxCorrectionRounds: 1,
+      autoPromote: true,
+    });
+    expect(rLow.criticVerdict.approved).toBe(false);
+    expect(rLow.gatePassed).toBe(false);
+    expect(rLow.promotedIds.length).toBe(0);
   });
 });

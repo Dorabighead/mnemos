@@ -11,8 +11,9 @@ export async function runWeaverAgent(
   runtime: AgentRuntime,
   tools: AgentTool[],
   sourceCard: Card,
-  minConfidence = 0.65,
-): Promise<{ edges: SemanticEdge[]; stepsUsed: number }> {
+  opts?: { minConfidence?: number; existsCard?: (cardId: string) => boolean },
+): Promise<{ edges: SemanticEdge[]; discardedInvalidTargets: number; stepsUsed: number }> {
+  const minConfidence = opts?.minConfidence ?? 0.65;
   const { result, stepsUsed } = await runtime.run({
     agentName: "WeaverAgent",
     tools,
@@ -34,9 +35,15 @@ export async function runWeaverAgent(
   });
 
   const now = utcNowIso();
-  const edges: SemanticEdge[] = result.relations
-    .filter((r) => r.targetId !== sourceCard.cardId && r.confidence >= minConfidence)
-    .map((r) => ({
+  let discardedInvalidTargets = 0;
+  const edges: SemanticEdge[] = [];
+  for (const r of result.relations) {
+    if (r.targetId === sourceCard.cardId || r.confidence < minConfidence) continue;
+    if (opts?.existsCard && !opts.existsCard(r.targetId)) {
+      discardedInvalidTargets += 1;
+      continue;
+    }
+    edges.push({
       source: sourceCard.cardId,
       target: r.targetId,
       edgeType: r.edgeType,
@@ -47,7 +54,8 @@ export async function runWeaverAgent(
       aiGenerated: true,
       feedbackScore: 0,
       createdAt: now,
-    }));
+    });
+  }
 
-  return { edges, stepsUsed };
+  return { edges, discardedInvalidTargets, stepsUsed };
 }

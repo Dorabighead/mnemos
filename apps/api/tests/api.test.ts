@@ -32,6 +32,7 @@ function setupApi() {
       model: "deepseek-chat",
       api_key_env: "MNEMOS_LLM_API_KEY",
       evaluator: "builtin",
+      auto_promote_after: 3,
     },
   };
   const db = new StateDB(config);

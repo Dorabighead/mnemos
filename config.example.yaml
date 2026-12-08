@@ -47,3 +47,5 @@ evolution_service:
   api_key_env: "MNEMOS_LLM_API_KEY"
   # "builtin" (default) | "agentscope" (optional EvaluatorPort plugin)
   evaluator: "builtin"
+  # Auto-promote a proposal after it is independently approved across N distinct evolution runs
+  auto_promote_after: 3

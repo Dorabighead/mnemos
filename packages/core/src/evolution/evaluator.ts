@@ -29,7 +29,7 @@ export class BuiltinMemRSIEvaluator implements EvaluatorPort {
     private readonly db: StateDB,
   ) {}
 
-  public async evaluate(): Promise<EvalResult> {
+  public async evaluate(opts?: { includeDrafts?: boolean }): Promise<EvalResult> {
     const benchFile = path.join(path.resolve(this.config.state_dir), "benchmarks", "cases.jsonl");
     if (!fs.existsSync(benchFile)) {
       return { passed: true, total: 0, regressions: 0, details: [] };
@@ -43,7 +43,10 @@ export class BuiltinMemRSIEvaluator implements EvaluatorPort {
     let regressions = 0;
     const details: EvalResult["details"] = [];
     for (const c of cases) {
-      const hits = searchCards(this.db, c.query, { limit: 3 });
+      const hits = searchCards(this.db, c.query, {
+        limit: 3,
+        includeDrafts: opts?.includeDrafts ?? false,
+      });
       const topId = hits[0]?.cardId ?? null;
       const regressed = Boolean(c.expectedAvoid && topId === c.expectedAvoid);
       if (regressed) regressions++;

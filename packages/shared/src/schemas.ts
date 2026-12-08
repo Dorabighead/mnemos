@@ -142,6 +142,7 @@ export const MnemosConfigSchema = z.object({
       model: z.string().default("deepseek-chat"),
       api_key_env: z.string().default("MNEMOS_LLM_API_KEY"),
       evaluator: z.string().default("builtin"),
+      auto_promote_after: z.number().int().min(2).default(3),
     })
     .default({}),
 });

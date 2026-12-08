@@ -18,7 +18,7 @@ export interface EvalResult {
 }
 
 export interface EvaluatorPort {
-  evaluate(): Promise<EvalResult>;
+  evaluate(opts?: { includeDrafts?: boolean }): Promise<EvalResult>;
 }
 
 export interface GraphStorePort {

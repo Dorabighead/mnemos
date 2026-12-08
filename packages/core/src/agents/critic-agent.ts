@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CRITIC_MIN_SCORE } from "@mnemos/shared";
 import type { AgentRuntime, AgentTool } from "./runtime.js";
 import type { ReflectorOutput } from "./reflector-agent.js";
 
@@ -61,5 +62,14 @@ export async function runCriticAgent(
     userPrompt: `Evaluate these ReflectorAgent proposals:\n${JSON.stringify(proposals, null, 2)}`,
   });
 
-  return { verdict: result, stepsUsed };
+  const enforcedApproved = Boolean(result.approved && result.score >= CRITIC_MIN_SCORE);
+  const verdict: CriticVerdict = {
+    ...result,
+    approved: enforcedApproved,
+    feedback:
+      result.approved && !enforcedApproved
+        ? `Critic score (${result.score}) below minimum threshold (${CRITIC_MIN_SCORE}): ${result.feedback}`
+        : result.feedback,
+  };
+  return { verdict, stepsUsed };
 }

@@ -5,6 +5,7 @@ import path from "node:path";
 import { CARD_TYPES, type Card, type MnemosConfig, type SemanticEdge } from "@mnemos/shared";
 import { ensureInside } from "../config/index.js";
 import { tokenizeText } from "../retrieval/search.js";
+import type { OllamaEmbeddingClient } from "../retrieval/embeddings.js";
 import type { StateDB } from "./db.js";
 import { findDraftFile } from "./drafts.js";
 import { parseMarkdownNote, renderMarkdownNote, slugifyTitle, utcNowIso } from "./markdown.js";
@@ -37,7 +38,15 @@ function extractTitle(meta: Record<string, unknown>, body: string, fallback: str
 export function scanVaultAndDrafts(
   config: MnemosConfig,
   db: StateDB,
-): { vaultScanned: number; draftsScanned: number; edgesIndexed: number; autoMoc: string } {
+): {
+  vaultScanned: number;
+  draftsScanned: number;
+  changed: number;
+  changedIds: string[];
+  deleted: string[];
+  edgesIndexed: number;
+  autoMoc: string;
+} {
   const vaultRoot = path.resolve(config.vault.root);
   const autoMocRel = config.vault.auto_moc_file.replace(/\\/g, "/");
   const allCards: Card[] = [];
@@ -152,13 +161,20 @@ export function scanVaultAndDrafts(
     return byRelNoExt.get(low) ?? byStem.get(low) ?? byTitle.get(low) ?? null;
   };
 
+  const { changed, changedIds } = db.upsertCards(allCards, (c) => ({
+    title: tokenizeText(c.title).join(" "),
+    tags: tokenizeText(c.tags.join(" ")).join(" "),
+    body: tokenizeText(c.body).join(" "),
+  }));
+
+  const vaultIds = new Set(allCards.filter((c) => c.sourceZone === "vault").map((c) => c.cardId));
+  const draftIds = new Set(allCards.filter((c) => c.sourceZone === "draft").map((c) => c.cardId));
+  const deletedVault = db.deleteCardsNotIn(vaultIds, "vault");
+  const deletedDrafts = db.deleteCardsNotIn(draftIds, "draft");
+  const deleted = [...deletedVault, ...deletedDrafts];
+
   const edges: SemanticEdge[] = [];
   for (const c of allCards) {
-    db.upsertCard(c, {
-      title: tokenizeText(c.title).join(" "),
-      tags: tokenizeText(c.tags.join(" ")).join(" "),
-      body: tokenizeText(c.body).join(" "),
-    });
     for (const match of c.body.matchAll(WIKILINK_RE)) {
       const dst = resolveRef(match[1] ?? "");
       if (dst && dst !== c.cardId) {
@@ -214,7 +230,33 @@ export function scanVaultAndDrafts(
 
   const edgesIndexed = db.upsertEdges(edges);
   const autoMoc = generateAutoMoc(config, db);
-  return { vaultScanned, draftsScanned, edgesIndexed, autoMoc };
+  return { vaultScanned, draftsScanned, changed, changedIds, deleted, edgesIndexed, autoMoc };
+}
+
+/** Optional post-scan embedding indexer (T14): embeds only newly changed cards when Ollama is reachable. */
+export async function indexEmbeddingsForCards(
+  db: StateDB,
+  cardIds: string[],
+  embedder: Pick<OllamaEmbeddingClient, "isAvailable" | "embed">,
+  model = "qwen3-embedding:0.6b",
+): Promise<number> {
+  if (cardIds.length === 0) return 0;
+  try {
+    const ok = await embedder.isAvailable();
+    if (!ok) return 0;
+  } catch {
+    return 0;
+  }
+  const cards = db.getCardsByIds(cardIds);
+  let indexed = 0;
+  for (const card of cards.values()) {
+    const vec = await embedder.embed(`${card.title}\n${card.tags.join(" ")}\n${card.body.slice(0, 1500)}`);
+    if (vec && vec.length > 0) {
+      db.upsertEmbedding(card.cardId, model, vec);
+      indexed += 1;
+    }
+  }
+  return indexed;
 }
 
 export function generateAutoMoc(config: MnemosConfig, db: StateDB): string {
