@@ -1,24 +1,9 @@
-# Local runtime & private config (never commit)
-config.yaml
-.local/
-.mnemos-state/
-.agent-state/
-*.db
-*.db-wal
-*.db-shm
-*.jsonl
-
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
+node_modules/
 dist/
-build/
-*.egg-info/
-.pytest_cache/
-.ruff_cache/
-
-# OS / IDE
+.mnemos-state/
+.mnemos-drafts/
+config.yaml
+*.log
 .DS_Store
 Thumbs.db
+coverage/
