@@ -94,7 +94,11 @@ export async function acceptDistillation(
 }
 
 export async function discardDistillation(version: number): Promise<void> {
-  await fetch(`/api/profile/distillations/${version}/discard`, { method: "POST" });
+  await fetch(`/api/profile/distillations/${version}/discard`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
 }
 
 export async function fetchPersonalTraits(): Promise<PersonalTrait[]> {
@@ -115,11 +119,18 @@ export async function addPersonalTrait(category: TraitCategory, content: string)
 }
 
 export async function reinforcePersonalTrait(traitId: string): Promise<void> {
-  await fetch(`/api/profile/traits/${encodeURIComponent(traitId)}/reinforce`, { method: "POST" });
+  await fetch(`/api/profile/traits/${encodeURIComponent(traitId)}/reinforce`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
 }
 
 export async function deletePersonalTrait(traitId: string): Promise<void> {
-  await fetch(`/api/profile/traits/${encodeURIComponent(traitId)}`, { method: "DELETE" });
+  await fetch(`/api/profile/traits/${encodeURIComponent(traitId)}`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+  });
 }
 
 export async function sendEdgeFeedback(
@@ -167,11 +178,11 @@ export async function fetchEvolutionRun(runId: string): Promise<TraceEventItem[]
   return data.events;
 }
 
-export async function triggerEvolutionRun(autoPromote = false): Promise<{ mode: string; runId?: string; summary?: { runId?: string } }> {
+export async function triggerEvolutionRun(): Promise<{ mode: string; runId?: string; summary?: { runId?: string } }> {
   const res = await fetch("/api/evolution/run", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ autoPromote }),
+    body: JSON.stringify({}),
   });
   if (!res.ok) throw new Error(`Evolution run failed: ${res.status}`);
   return (await res.json()) as { mode: string; runId?: string; summary?: { runId?: string } };

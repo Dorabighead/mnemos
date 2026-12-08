@@ -245,7 +245,7 @@ export function promoteDraftToVault(
   config: MnemosConfig,
   db: StateDB,
   cardId: string,
-): { promotedId: string; destPath: string; gitCommit: string | null } {
+): { promotedId: string; destPath: string; gitCommit: string | null; warnings: string[] } {
   const draftPath = findDraftFile(config, cardId);
   if (!draftPath) throw new Error(`Draft not found: ${cardId}`);
   const { meta, body } = parseMarkdownNote(fs.readFileSync(draftPath, "utf-8"));
@@ -259,7 +259,12 @@ export function promoteDraftToVault(
   fs.mkdirSync(destDir, { recursive: true });
 
   const promotedId = cardId.replace(/^draft-/, "card-");
-  const destPath = ensureInside(destDir, path.join(destDir, `${slugifyTitle(title)}.md`));
+  const baseSlug = slugifyTitle(title);
+  let destPath = ensureInside(destDir, path.join(destDir, `${baseSlug}.md`));
+  if (fs.existsSync(destPath)) {
+    const suffix = crypto.createHash("sha256").update(promotedId).digest("hex").slice(0, 8);
+    destPath = ensureInside(destDir, path.join(destDir, `${baseSlug}-${suffix}.md`));
+  }
   const now = utcNowIso();
   const newMeta: Record<string, unknown> = {
     card_id: promotedId,
@@ -292,14 +297,32 @@ export function promoteDraftToVault(
     }
   }
 
+  const warnings: string[] = [];
   let gitCommit: string | null = null;
   if (fs.existsSync(path.join(vaultRoot, ".git"))) {
-    const rels = touched.map((p) => path.relative(vaultRoot, p));
+    const rels = touched.map((p) => path.relative(vaultRoot, p).replace(/\\/g, "/"));
+    const relSet = new Set(rels);
+    try {
+      const stagedOut = execFileSync("git", ["-C", vaultRoot, "diff", "--cached", "--name-only"], {
+        encoding: "utf-8",
+      });
+      const foreignStaged = stagedOut
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && !relSet.has(s));
+      if (foreignStaged.length > 0) {
+        warnings.push("foreign_staged_files");
+      }
+    } catch {
+      // Ignore on fresh repos without HEAD
+    }
     execFileSync("git", ["-C", vaultRoot, "add", "--", ...rels], { stdio: "ignore" });
     try {
-      execFileSync("git", ["-C", vaultRoot, "commit", "-m", `mnemos: promote ${promotedId}`], {
-        stdio: "ignore",
-      });
+      execFileSync(
+        "git",
+        ["-C", vaultRoot, "commit", "-m", `mnemos: promote ${promotedId}`, "--", ...rels],
+        { stdio: "ignore" },
+      );
       gitCommit = execFileSync("git", ["-C", vaultRoot, "rev-parse", "--short", "HEAD"], {
         encoding: "utf-8",
       }).trim();
@@ -310,5 +333,5 @@ export function promoteDraftToVault(
 
   fs.rmSync(draftPath, { force: true });
   scanVaultAndDrafts(config, db);
-  return { promotedId, destPath, gitCommit };
+  return { promotedId, destPath, gitCommit, warnings };
 }

@@ -25,6 +25,33 @@ import {
 } from "@mnemos/core";
 import type { MnemosConfig, TraitCategory } from "@mnemos/shared";
 
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost"]);
+
+export function isLocalOrigin(origin: string): boolean {
+  try {
+    const u = new URL(origin);
+    return u.protocol === "http:" && LOCAL_HOSTS.has(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function isLocalHostHeader(host: string | undefined, requestUrl: string): boolean {
+  if (host) {
+    try {
+      const u = new URL(`http://${host}`);
+      return LOCAL_HOSTS.has(u.hostname);
+    } catch {
+      return false;
+    }
+  }
+  try {
+    return LOCAL_HOSTS.has(new URL(requestUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function createApiApp(
   config: MnemosConfig,
   db: StateDB,
@@ -50,13 +77,33 @@ export function createApiApp(
     });
   }
 
+  // Strict Host check (anti DNS rebinding) + Origin & Content-Type CSRF guard on /api/*
+  app.use("/api/*", async (c, next) => {
+    const host = c.req.header("host");
+    if (!isLocalHostHeader(host, c.req.url)) {
+      return c.json({ error: "Forbidden host" }, 403);
+    }
+    const method = c.req.method.toUpperCase();
+    if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+      const origin = c.req.header("origin");
+      if (origin && !isLocalOrigin(origin)) {
+        return c.json({ error: "Forbidden origin" }, 403);
+      }
+      const ct = c.req.header("content-type") ?? "";
+      if (!ct.toLowerCase().startsWith("application/json")) {
+        return c.json({ error: "Unsupported Media Type: application/json required" }, 415);
+      }
+    }
+    await next();
+  });
+
   app.use(
     "/api/*",
     cors({
-      origin: (origin) =>
-        !origin || origin.startsWith("http://127.0.0.1") || origin.startsWith("http://localhost")
-          ? origin || "*"
-          : "",
+      origin: (origin) => {
+        if (!origin) return "";
+        return isLocalOrigin(origin) ? origin : "";
+      },
     }),
   );
 
@@ -245,14 +292,12 @@ export function createApiApp(
   });
 
   app.post("/api/evolution/run", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { autoPromote?: boolean };
-    const autoPromote = Boolean(body.autoPromote);
     const llm = createLLMClient(config);
 
     if (llm) {
       const summary = await runMultiAgentEvolution(config, db, {
         llm,
-        autoPromote,
+        autoPromote: false,
         onEvent: (ev) => broadcast("agent_trace", ev),
       });
       broadcast("graph_updated", { action: "evolve", runId: summary.runId });
@@ -266,7 +311,7 @@ export function createApiApp(
       kind: "start",
       thought: "未检测到 LLM API Key 或本地 CLI，降级执行确定性扫描、GC 与 MemRSI 回归体检",
     });
-    const summary = await runEvolutionOnce(config, db, { autoPromote });
+    const summary = await runEvolutionOnce(config, db, { autoPromote: false });
     trace.log({
       agent: "Orchestrator",
       step: 1,

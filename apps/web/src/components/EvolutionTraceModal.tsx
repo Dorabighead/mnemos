@@ -66,7 +66,7 @@ export function EvolutionTraceModal({ open, onClose, onEvolutionFinished }: Evol
     setRunning(true);
     setNotice("正在调度多智能体自进化...");
     try {
-      const res = await triggerEvolutionRun(false);
+      const res = await triggerEvolutionRun();
       const runId = res.summary?.runId ?? res.runId;
       setNotice(res.mode === "multi_agent" ? "多智能体进化完成" : "已完成确定性扫描与回归巡检（未配置 LLM）");
       await loadRuns(runId);

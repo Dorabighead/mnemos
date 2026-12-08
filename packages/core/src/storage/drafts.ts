@@ -11,14 +11,30 @@ import { parseMarkdownNote, renderMarkdownNote, slugifyTitle, utcNowIso } from "
 
 const ALLOWED_SET = new Set<string>(ADMISSIBLE_CARD_TYPES);
 
-const SECRET_RULES: Array<[RegExp, string]> = [
-  [/sk-[A-Za-z0-9_-]{16,}/g, "[REDACTED_API_KEY]"],
-  [/ghp_[A-Za-z0-9]{20,}/g, "[REDACTED_GITHUB_TOKEN]"],
-  [/AKIA[0-9A-Z]{16}/g, "[REDACTED_AWS_KEY]"],
-  [/(bearer\s+)[A-Za-z0-9._-]{20,}/gi, "$1[REDACTED_TOKEN]"],
+const SECRET_RULES: Array<[RegExp, string, string]> = [
+  [/sk-[A-Za-z0-9_-]{16,}/g, "[REDACTED_API_KEY]", "redacted:[REDACTED_API_KEY]"],
+  [/ghp_[A-Za-z0-9]{20,}/g, "[REDACTED_GITHUB_TOKEN]", "redacted:[REDACTED_GITHUB_TOKEN]"],
+  [/AKIA[0-9A-Z]{16}/g, "[REDACTED_AWS_KEY]", "redacted:[REDACTED_AWS_KEY]"],
+  [/(bearer\s+)[A-Za-z0-9._-]{20,}/gi, "$1[REDACTED_TOKEN]", "redacted:[REDACTED_TOKEN]"],
   [
     /-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----/g,
     "[REDACTED_PRIVATE_KEY]",
+    "redacted:[REDACTED_PRIVATE_KEY]",
+  ],
+  [
+    /\b(password|passwd|secret|token|api[_-]?key)(\s*[:=]\s*)\S+/gi,
+    "$1$2[REDACTED_SECRET]",
+    "redacted:[REDACTED_SECRET]",
+  ],
+  [
+    /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
+    "[REDACTED_JWT]",
+    "redacted:[REDACTED_JWT]",
+  ],
+  [
+    /\b([a-z][a-z0-9+.-]*:\/\/)[^\s:@/]+:[^\s@/]+@/gi,
+    "$1[REDACTED_CREDENTIALS]@",
+    "redacted:[REDACTED_CREDENTIALS]",
   ],
 ];
 
@@ -31,15 +47,19 @@ const INJECTION_RULES: RegExp[] = [
 export function sanitizeText(input: string): { cleaned: string; warnings: string[] } {
   let cleaned = input;
   const warnings: string[] = [];
-  for (const [re, repl] of SECRET_RULES) {
-    if (re.test(cleaned)) {
-      cleaned = cleaned.replace(re, repl);
-      warnings.push(`redacted:${repl}`);
+  for (const [re, repl, label] of SECRET_RULES) {
+    const fresh = new RegExp(re.source, re.flags);
+    const next = cleaned.replace(fresh, repl);
+    if (next !== cleaned) {
+      cleaned = next;
+      warnings.push(label);
     }
   }
   for (const re of INJECTION_RULES) {
-    if (re.test(cleaned)) {
-      cleaned = cleaned.replace(re, "[NEUTRALIZED_DIRECTIVE]");
+    const fresh = new RegExp(re.source, re.flags);
+    const next = cleaned.replace(fresh, "[NEUTRALIZED_DIRECTIVE]");
+    if (next !== cleaned) {
+      cleaned = next;
       warnings.push("neutralized:prompt_injection");
     }
   }
