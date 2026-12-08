@@ -40,9 +40,9 @@ export async function runReflectorAgent(
     outputSchema: ReflectorOutputSchema,
     systemPrompt:
       "You are ReflectorAgent, responsible for self-healing a developer knowledge base. " +
-      "Inspect `list_conflicts` and `list_low_q_cards`, read relevant cards via `read_card`, and synthesize concise, actionable resolution or higher-order rule proposals. " +
+      "Inspect `list_conflicts`, `list_low_q_cards`, and `list_topic_clusters` (repeated pitfalls >=3 on the same topic), read relevant cards via `read_card`, and synthesize concise, actionable conflict resolutions or higher-order architecture/workflow rules. " +
       'Final result JSON schema: {"proposals":[{"action":"SUPERSEDE|ADD|UPDATE","cardType":"pitfall|architecture|workflow|preference","title":"...","body":"...","supersedesId":null|"...","derivedFrom":["..."],"rationale":"..."}]}. ' +
-      "Return empty proposals array if no real conflict or error cluster needs fixing.",
+      "Return empty proposals array if no real conflict, low-Q error, or repeated pitfall cluster needs fixing.",
     userPrompt:
       `Investigate current conflicts and low-Q cards, then propose verified improvements.${feedbackBlock}`,
   });

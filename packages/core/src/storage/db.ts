@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS cards (
   derived_from_json TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  source_zone TEXT NOT NULL DEFAULT 'vault'
+  source_zone TEXT NOT NULL DEFAULT 'vault',
+  woven_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS graph_edges (
@@ -175,6 +176,11 @@ export class StateDB implements GraphStorePort {
   public initSchema(): void {
     this.writeTx((db) => {
       db.exec(SCHEMA_SQL);
+      try {
+        db.exec("ALTER TABLE cards ADD COLUMN woven_at TEXT;");
+      } catch {
+        // Column already exists on upgraded databases
+      }
       try {
         db.exec(
           "CREATE VIRTUAL TABLE IF NOT EXISTS cards_fts USING fts5(card_id UNINDEXED, title_tok, tags_tok, body_tok);",
@@ -622,6 +628,55 @@ export class StateDB implements GraphStorePort {
         total,
         totalPages,
       };
+    });
+  }
+
+  /** Return active vault cards that have never been woven or were updated after their last weave. */
+  public listUnwovenCards(limit = 5): Card[] {
+    return this.readOnly((db) => {
+      const rows = db
+        .prepare(
+          `SELECT * FROM cards
+           WHERE source_zone = 'vault'
+             AND valid_to IS NULL
+             AND (woven_at IS NULL OR updated_at > woven_at)
+           ORDER BY (woven_at IS NOT NULL) ASC, updated_at DESC
+           LIMIT ?`,
+        )
+        .all(Math.max(1, Math.floor(limit))) as Array<Record<string, unknown>>;
+      return rows.map((r) => StateDB.rowToCard(r));
+    });
+  }
+
+  /** Advance the incremental semantic weaving cursor for a card. */
+  public markCardWoven(cardId: string): void {
+    const now = utcNowIso();
+    this.writeTx((db) => {
+      db.prepare("UPDATE cards SET woven_at = ? WHERE card_id = ?").run(now, cardId);
+    });
+  }
+
+  /** Harvest recent human feedback & rating evidence from recall_events for DistillerAgent. */
+  public listRecentFeedbackSignals(limit = 8): string[] {
+    return this.readOnly((db) => {
+      const rows = db
+        .prepare(
+          `SELECT r.reward, r.evidence, c.title
+           FROM recall_events r
+           LEFT JOIN cards c ON c.card_id = r.card_id
+           WHERE r.evidence IS NOT NULL AND TRIM(r.evidence) != ''
+           ORDER BY COALESCE(r.resolved_at, r.recalled_at) DESC
+           LIMIT ?`,
+        )
+        .all(Math.max(1, Math.floor(limit))) as Array<{
+        reward: number | null;
+        evidence: string;
+        title: string | null;
+      }>;
+      return rows.map((r) => {
+        const sign = Number(r.reward ?? 0) >= 0 ? "+1" : "-1";
+        return `[${sign}] ${r.title ?? "unknown"}: ${String(r.evidence)}`;
+      });
     });
   }
 }

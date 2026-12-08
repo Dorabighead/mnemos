@@ -71,6 +71,33 @@ export function createAgentTools(config: MnemosConfig, db: StateDB): AgentTool[]
           .map((c) => ({ cardId: c.cardId, title: c.title, cardType: c.cardType, qValue: c.qValue })),
     }),
     defineAgentTool({
+      name: "list_topic_clusters",
+      description:
+        'Cluster active pitfall cards by shared tag/folder to spot repeated mistakes (>= minSize) ready for higher-order rule synthesis. Input: {"minSize": 3}',
+      inputSchema: z
+        .object({ minSize: z.number().int().min(2).max(10).default(3) })
+        .default({ minSize: 3 }),
+      execute: ({ minSize }) => {
+        const pitfalls = db
+          .listCards({ sourceZone: "vault", includeSuperseded: false })
+          .filter((c) => c.cardType === "pitfall");
+        const buckets = new Map<string, Array<{ cardId: string; title: string; qValue: number }>>();
+        for (const c of pitfalls) {
+          const keys = c.tags.length > 0 ? c.tags : [c.relPath.split("/").slice(0, -1).join("/") || "general"];
+          for (const k of keys) {
+            const list = buckets.get(k) ?? [];
+            list.push({ cardId: c.cardId, title: c.title, qValue: c.qValue });
+            buckets.set(k, list);
+          }
+        }
+        return [...buckets.entries()]
+          .filter(([, cards]) => cards.length >= minSize)
+          .sort((a, b) => b[1].length - a[1].length)
+          .slice(0, 8)
+          .map(([topic, cards]) => ({ topic, count: cards.length, cards }));
+      },
+    }),
+    defineAgentTool({
       name: "get_distillation",
       description: "Read the latest accepted abstract personal distillation Markdown. Input: {}",
       inputSchema: z.object({}).default({}),

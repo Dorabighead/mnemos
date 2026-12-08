@@ -10,6 +10,7 @@ import { listDrafts } from "../src/storage/drafts.js";
 import { scanVaultAndDrafts } from "../src/storage/vault.js";
 import { listTraceRuns, readTraceRun } from "../src/agents/runtime.js";
 import { runMultiAgentEvolution } from "../src/agents/orchestrator.js";
+import { recordCardFeedback } from "../src/index.js";
 
 function createTestEnv() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mnemos-agents-test-"));
@@ -273,5 +274,97 @@ describe("Multi-Agent Self-Evolution Harness", () => {
     expect(events.some((e) => e.agent === "CriticAgent" && e.kind === "tool_call" && e.toolName === "read_card")).toBe(true);
     expect(events.some((e) => e.agent === "Orchestrator" && e.kind === "gate")).toBe(true);
     expect(events.some((e) => e.agent === "DistillerAgent" && e.kind === "final")).toBe(true);
+  });
+
+  it("advances woven_at cursor incrementally, self-repairs malformed LLM JSON, clusters repeated pitfalls, and auto-harvests feedback signals", async () => {
+    const { config, db } = createTestEnv();
+
+    // Seed 2 more pitfall cards with shared tag 'sqlite' so total sqlite pitfalls = 3 (c-bug + p2 + p3)
+    const vaultDir = path.join(config.vault.root, "02-Notes", "Troubleshooting");
+    fs.writeFileSync(
+      path.join(vaultDir, "p2.md"),
+      "---\ncard_id: p2\ntitle: SQLite 事务超时\ncard_type: pitfall\ntags: [sqlite]\n---\n长事务阻塞写锁。\n",
+      "utf-8",
+    );
+    fs.writeFileSync(
+      path.join(vaultDir, "p3.md"),
+      "---\ncard_id: p3\ntitle: SQLite 放云盘损坏\ncard_type: pitfall\ntags: [sqlite]\n---\nWAL 放网盘会导致损坏。\n",
+      "utf-8",
+    );
+    scanVaultAndDrafts(config, db);
+
+    // Record human feedback so DistillerAgent triggers automatically without manual recentDistillSignals
+    recordCardFeedback(config, db, "c-bug", 1.0, "必须有可观测轨迹与自动游标");
+
+    const wovenCardIds: string[] = [];
+    let injectedMalformedOnce = false;
+    let sawTopicClusterTool = false;
+
+    const llm: LLMPort = {
+      async completeJson<T>(messages: LLMMessage[], schema: z.ZodType<T>): Promise<T> {
+        const system = messages[0]?.content ?? "";
+        const user = messages[1]?.content ?? "";
+        const hasObs = messages.some((m) => m.role === "user" && m.content.startsWith("Observation from "));
+
+        if (system.includes("You are WeaverAgent")) {
+          const match = /cardId: ([^\n]+)/.exec(user);
+          if (match?.[1] && !wovenCardIds.includes(match[1])) {
+            wovenCardIds.push(match[1]);
+          }
+          // Inject one malformed response to verify AgentRuntime self-repair retry
+          if (!injectedMalformedOnce) {
+            injectedMalformedOnce = true;
+            throw new Error("Simulated malformed JSON from LLM");
+          }
+          return schema.parse({ type: "final", thought: "done", result: { relations: [] } });
+        }
+
+        if (system.includes("You are ReflectorAgent")) {
+          if (!hasObs) {
+            return schema.parse({
+              type: "tool_call",
+              thought: "检查高频踩坑聚类",
+              toolName: "list_topic_clusters",
+              toolInput: { minSize: 3 },
+            });
+          }
+          const obsMsg = messages.find((m) => m.content.startsWith("Observation from list_topic_clusters"));
+          if (obsMsg && obsMsg.content.includes("sqlite")) {
+            sawTopicClusterTool = true;
+          }
+          return schema.parse({ type: "final", thought: "no draft needed", result: { proposals: [] } });
+        }
+
+        if (system.includes("You are DistillerAgent")) {
+          return schema.parse({
+            type: "final",
+            thought: "自动采集反馈并产出蒸馏草稿",
+            result: {
+              shouldPropose: true,
+              trigger: "自动采集反馈信号",
+              markdown: "# 个人原则摘要\n- 状态与游标必须持久化且可自愈。\n",
+            },
+          });
+        }
+
+        throw new Error(`Unexpected prompt: ${system.slice(0, 60)}`);
+      },
+    };
+
+    // Run 1: weaves first 2 unwoven cards
+    const run1 = await runMultiAgentEvolution(config, db, { llm, maxWeaveCards: 2 });
+    expect(wovenCardIds.length).toBe(2);
+    expect(sawTopicClusterTool).toBe(true);
+    expect(run1.distillationDraftVersion).toBe(1);
+
+    // Run 2: must weave the REMAINING 2 cards (not repeat the first 2!)
+    const firstTwo = new Set(wovenCardIds);
+    await runMultiAgentEvolution(config, db, { llm, maxWeaveCards: 2 });
+    expect(wovenCardIds.length).toBe(4);
+    expect(wovenCardIds.slice(2).every((id) => !firstTwo.has(id))).toBe(true);
+
+    // Run 3: all 4 cards are now woven -> WeaverAgent does 0 redundant LLM calls
+    await runMultiAgentEvolution(config, db, { llm, maxWeaveCards: 2 });
+    expect(wovenCardIds.length).toBe(4);
   });
 });

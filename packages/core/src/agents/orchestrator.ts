@@ -7,7 +7,7 @@ import { promoteDraftToVault, scanVaultAndDrafts } from "../storage/vault.js";
 import { runCriticAgent, type CriticVerdict } from "./critic-agent.js";
 import { runDistillerAgent } from "./distiller-agent.js";
 import { runReflectorAgent } from "./reflector-agent.js";
-import { AgentRuntime, TraceLogger } from "./runtime.js";
+import { AgentRuntime, TraceLogger, type TraceEvent } from "./runtime.js";
 import { createAgentTools } from "./tools.js";
 import { runWeaverAgent } from "./weaver-agent.js";
 
@@ -41,9 +41,10 @@ export async function runMultiAgentEvolution(
     maxCorrectionRounds?: number;
     autoPromote?: boolean;
     recentDistillSignals?: string[];
+    onEvent?: (event: TraceEvent) => void;
   },
 ): Promise<EvolutionRunSummary> {
-  const trace = new TraceLogger(config.state_dir);
+  const trace = new TraceLogger(config.state_dir, undefined, deps.onEvent);
   const runtime = new AgentRuntime(deps.llm, trace);
   const tools = createAgentTools(config, db);
   const evaluator = deps.evaluator ?? new BuiltinMemRSIEvaluator(config, db);
@@ -53,13 +54,14 @@ export async function runMultiAgentEvolution(
   const gcRemoved = gcExpiredDrafts(config);
   const scan = scanVaultAndDrafts(config, db);
 
-  // Stage 2: WeaverAgent (multi-step tool-using semantic graph weaving)
+  // Stage 2: WeaverAgent (incremental cursor via woven_at — never stalls on first N cards)
   let wovenEdges = 0;
-  const activeCards = db.listCards({ sourceZone: "vault", includeSuperseded: false });
   const weaveLimit = deps.maxWeaveCards ?? 3;
-  for (const card of activeCards.slice(0, weaveLimit)) {
+  const unwovenCards = db.listUnwovenCards(weaveLimit);
+  for (const card of unwovenCards) {
     const { edges } = await runWeaverAgent(runtime, tools, card);
     wovenEdges += db.upsertEdges(edges);
+    db.markCardWoven(card.cardId);
   }
 
   // Stage 3: ReflectorAgent <-> CriticAgent Self-Correction Loop
@@ -121,10 +123,14 @@ export async function runMultiAgentEvolution(
     }
   }
 
-  // Stage 5: DistillerAgent (propose abstract personal distillation draft if signals present)
+  // Stage 5: DistillerAgent (explicit signals OR auto-harvested from recall_events feedback)
   let distillationDraftVersion: number | null = null;
-  if (deps.recentDistillSignals && deps.recentDistillSignals.length > 0) {
-    const distilled = await runDistillerAgent(db, runtime, tools, deps.recentDistillSignals);
+  const signals =
+    deps.recentDistillSignals && deps.recentDistillSignals.length > 0
+      ? deps.recentDistillSignals
+      : db.listRecentFeedbackSignals(6);
+  if (signals.length > 0) {
+    const distilled = await runDistillerAgent(db, runtime, tools, signals);
     distillationDraftVersion = distilled.proposedVersion;
   }
 

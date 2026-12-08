@@ -109,5 +109,15 @@ describe("@mnemos/api routes", () => {
     const runDetailJson = (await runDetailRes.json()) as { runId: string; events: unknown[] };
     expect(runDetailJson.runId).toBe("run-api-test");
     expect(runDetailJson.events.length).toBe(1);
+
+    // Trigger deterministic evolution run via API (without LLM key)
+    const evolveRes = await app.request("/api/evolution/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ autoPromote: false }),
+    });
+    expect(evolveRes.status).toBe(200);
+    const evolveJson = (await evolveRes.json()) as { mode: string };
+    expect(["deterministic", "multi_agent"]).toContain(evolveJson.mode);
   });
 });

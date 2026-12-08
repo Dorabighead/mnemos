@@ -15,6 +15,7 @@ import {
   rateCard,
   sendEdgeFeedback,
 } from "./api/client.js";
+import { EvolutionTraceModal } from "./components/EvolutionTraceModal.js";
 import { GraphCanvas } from "./components/GraphCanvas.js";
 import { KnowledgeTree } from "./components/KnowledgeTree.js";
 import { PersonalDistillPanel } from "./components/PersonalDistillPanel.js";
@@ -25,6 +26,7 @@ export function App() {
     localStorage.getItem("mnemos-theme") === "light" ? "light" : "dark",
   );
   const [leftOpen, setLeftOpen] = useState<boolean>(true);
+  const [traceOpen, setTraceOpen] = useState<boolean>(false);
   const [showIsolated, setShowIsolated] = useState<boolean>(false);
   const [graph, setGraph] = useState<GraphPayload | null>(null);
   const [selected, setSelected] = useState<Card | null>(null);
@@ -146,6 +148,9 @@ export function App() {
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="搜索节点或标签..."
           />
+          <button className="btn-subtle" onClick={() => setTraceOpen(true)}>
+            进化追踪
+          </button>
           <button
             className="btn-subtle"
             onClick={() => setShowIsolated((v) => !v)}
@@ -383,6 +388,11 @@ export function App() {
           </aside>
         )}
       </div>
+      <EvolutionTraceModal
+        open={traceOpen}
+        onClose={() => setTraceOpen(false)}
+        onEvolutionFinished={() => void reload(focusId)}
+      />
     </div>
   );
 }

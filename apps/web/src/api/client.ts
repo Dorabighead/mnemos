@@ -134,3 +134,45 @@ export async function sendEdgeFeedback(
     body: JSON.stringify({ source, target, edgeType, delta }),
   });
 }
+
+export interface TraceRunMeta {
+  runId: string;
+  updatedAt: string;
+  steps: number;
+}
+
+export interface TraceEventItem {
+  runId: string;
+  timestamp: string;
+  agent: string;
+  step: number;
+  kind: "start" | "tool_call" | "tool_result" | "final" | "error" | "gate";
+  thought?: string;
+  toolName?: string;
+  durationMs?: number;
+  payload?: unknown;
+}
+
+export async function fetchEvolutionRuns(): Promise<TraceRunMeta[]> {
+  const res = await fetch("/api/evolution/runs");
+  if (!res.ok) return [];
+  const data = (await res.json()) as { runs: TraceRunMeta[] };
+  return data.runs;
+}
+
+export async function fetchEvolutionRun(runId: string): Promise<TraceEventItem[]> {
+  const res = await fetch(`/api/evolution/runs/${encodeURIComponent(runId)}`);
+  if (!res.ok) return [];
+  const data = (await res.json()) as { events: TraceEventItem[] };
+  return data.events;
+}
+
+export async function triggerEvolutionRun(autoPromote = false): Promise<{ mode: string; runId?: string; summary?: { runId?: string } }> {
+  const res = await fetch("/api/evolution/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ autoPromote }),
+  });
+  if (!res.ok) throw new Error(`Evolution run failed: ${res.status}`);
+  return (await res.json()) as { mode: string; runId?: string; summary?: { runId?: string } };
+}

@@ -6,7 +6,9 @@ import { streamSSE } from "hono/streaming";
 import {
   OpenAICompatibleClient,
   StateDB,
+  TraceLogger,
   buildGraphPayload,
+  createLLMClient,
   discardDraft,
   distillMarkdownWithLLM,
   findShortestPath,
@@ -15,6 +17,8 @@ import {
   promoteDraftToVault,
   readTraceRun,
   recordCardFeedback,
+  runEvolutionOnce,
+  runMultiAgentEvolution,
   scanVaultAndDrafts,
   startVaultWatcher,
   weaveSemanticEdges,
@@ -238,6 +242,40 @@ export function createApiApp(
     const version = Number(c.req.param("version"));
     db.discardDistillationDraft(version);
     return c.json({ ok: true });
+  });
+
+  app.post("/api/evolution/run", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { autoPromote?: boolean };
+    const autoPromote = Boolean(body.autoPromote);
+    const llm = createLLMClient(config);
+
+    if (llm) {
+      const summary = await runMultiAgentEvolution(config, db, {
+        llm,
+        autoPromote,
+        onEvent: (ev) => broadcast("agent_trace", ev),
+      });
+      broadcast("graph_updated", { action: "evolve", runId: summary.runId });
+      return c.json({ mode: "multi_agent", summary });
+    }
+
+    const trace = new TraceLogger(config.state_dir);
+    trace.log({
+      agent: "Orchestrator",
+      step: 0,
+      kind: "start",
+      thought: "未检测到 LLM API Key 或本地 CLI，降级执行确定性扫描、GC 与 MemRSI 回归体检",
+    });
+    const summary = await runEvolutionOnce(config, db, { autoPromote });
+    trace.log({
+      agent: "Orchestrator",
+      step: 1,
+      kind: "final",
+      thought: `确定性巡检完成：扫描 ${summary.scan.vaultScanned} 张卡，回收 ${summary.gcRemoved.length} 份过期草稿，门禁 ${summary.gatePassed ? "通过" : "未通过"}`,
+      payload: summary,
+    });
+    broadcast("graph_updated", { action: "evolve", runId: trace.runId });
+    return c.json({ mode: "deterministic", runId: trace.runId, summary });
   });
 
   app.post("/api/action/keep", async (c) => {

@@ -7,6 +7,7 @@ import { gcExpiredDrafts } from "../storage/drafts.js";
 import { promoteDraftToVault, scanVaultAndDrafts } from "../storage/vault.js";
 import { BuiltinMemRSIEvaluator, type ABComparisonResult } from "./evaluator.js";
 import { reflectConflicts } from "./reflector.js";
+import { runMultiAgentEvolution } from "../agents/orchestrator.js";
 
 /**
  * 4-Node Self-Evolution State Flow:
@@ -104,13 +105,22 @@ export function startEvolutionDaemon(
     if (running) return;
     running = true;
     try {
-      const res = await runEvolutionOnce(config, db, {
-        llm: opts?.llm,
-        autoPromote: opts?.autoPromote,
-      });
-      console.log(
-        `[mnemos-daemon] ${new Date().toISOString()} scanned=${res.scan.vaultScanned} woven=${res.wovenEdges} gatePassed=${res.gatePassed}`,
-      );
+      if (opts?.llm) {
+        const res = await runMultiAgentEvolution(config, db, {
+          llm: opts.llm,
+          autoPromote: opts.autoPromote,
+        });
+        console.log(
+          `[mnemos-daemon] ${new Date().toISOString()} run=${res.runId} scanned=${res.scan.vaultScanned} woven=${res.wovenEdges} rounds=${res.reflectionRounds} gatePassed=${res.gatePassed}`,
+        );
+      } else {
+        const res = await runEvolutionOnce(config, db, {
+          autoPromote: opts?.autoPromote,
+        });
+        console.log(
+          `[mnemos-daemon] ${new Date().toISOString()} scanned=${res.scan.vaultScanned} woven=${res.wovenEdges} gatePassed=${res.gatePassed}`,
+        );
+      }
     } catch (err) {
       console.error("[mnemos-daemon] evolution tick failed:", err);
     } finally {

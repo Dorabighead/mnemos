@@ -59,7 +59,7 @@
    - 根目录 `AGENTS.md` / `CLAUDE.md` / `.cursorrules`（模板见 [`rules/AGENTS.md.example`](rules/AGENTS.md.example)）：每轮由客户端原样重注，防止对话 `/compact` 压缩后忘记调用 Skill。
 3. **前后台双进程服务层**：
    - **前台单进程 MCP 底座（`mnemos serve`）**：单进程暴露 `knowledge.*` 与 `feedback.*`（可选 `--readonly` 严格只读），内部通过 `StoragePort` 路径沙箱**严禁 AI 直接裸写原 Vault**，彻底消除多进程 SQLite 写锁竞争（统一 `WAL + busy_timeout=5000 + BEGIN IMMEDIATE`）。
-   - **后台进化与视图服务（`mnemos evolve` / `export`）**：统一采用 **LangGraph** 4 节点状态图（`Score → Reflect → Harness Eval → Git Gate`）编排，**AgentScope (`GeneralEvaluator`)** 作为可插拔 `EvaluatorPort` 评测插件；执行器在 `config.yaml` 中可配置为 `api`（默认，兼容任意 OpenAI 协议或本地 Ollama）或 `cli_agent`（可选，自动检测本机 `claude -p` / `codex` 无头 CLI 子进程执行，照顾暂无 API Key 的用户）。
+   - **后台多智能体自进化服务（`mnemos evolve` / `POST /api/evolution/run`）**：采用全栈 TypeScript **Multi-Agent ReAct Harness**（`AgentRuntime` + 7 共享只读工具 + 4 专职 Agent：`WeaverAgent` 增量游标织网、`ReflectorAgent` 冲突/错题聚类升维、`CriticAgent` MemRSI 对抗门禁裁判 + 最多 2 轮自修正回环、`DistillerAgent` 个人抽象原则蒸馏），每步落盘 `.mnemos-state/traces/<runId>.jsonl` 并通过 SSE 实时推送至工作台；执行器支持 `api`（兼容任意 OpenAI 协议或本地 Ollama）与 `cli_agent`（自动检测本机 `claude` / `codex` CLI）。
 4. **磁盘三区物理隔离 + 逻辑视图解耦**：
    - **区 1 · 用户原 Vault 目录树（SSOT · Git 保护）**：AI 禁止直接裸写；只有通过 **`mnemos keep`**（预览 Diff）或**后台 MemRSI 回归门控**的高质量卡片，才按你的**原目录路由规则**原生合入（新建笔记或非破坏性追加区块），每次合入自动 `filelock` Git 提交，随时一键 `git revert`。
    - **区 2 · `.mnemos-drafts/`（暂存草稿隔离区 · 14 天 TTL）**：承接所有未验证提议（附带目标原目录路由），绝不污染你的正式目录树；超 14 天未转正自动清理。
@@ -68,19 +68,21 @@
 
 ---
 
-## 知识图谱可视化
+## 知识图谱可视化与可观测工作台
 
-`mnemos` 在不引入 Neo4j 等重型图数据库、不要求前端构建链的前提下，直接基于本地 SQLite `graph_edges` 索引与零构建 Canvas 引擎提供**三模联动**的知识图谱可视化：
+`mnemos` 在不引入 Neo4j 等重型图数据库的前提下，采用独立前后端分离架构（**Hono API + React 19 + Sigma.js v3 WebGL + Graphology ForceAtlas2 Barnes-Hut $O(N \log N)$**）直接驱动本地 SQLite `graph_edges` 索引：
 
 1. **超越单一灰线的多维语义图谱**：
-   - **节点视觉编码**：按 `card_type`（`pitfall` / `architecture` / `workflow` / `preference` / `note`）着色；半径映射 `MemRL Q-value` 与入度引用数；**虚线框**标识 `.mnemos-drafts/` 待审草稿；**半透明**标识 `valid_to != null` 的历史失效旧卡。
-   - **4 类有向关系边**：`wikilink`（实线显式引用）、`supersedes`（橙红粗箭头双时态演进链）、`derived_from`（紫色虚线因果溯源）、`semantic`（可选 Ollama 余弦近邻虚线）。
-2. **模式 A · 本地实时交互工作台（`mnemos ui` / `mnemos graph --serve`）**：
-   - 仅绑定 `127.0.0.1`，支持类型/边类型/草稿/历史失效/最低 `Q-value` 过滤、**双时态时间轴滑块**（拖动日期回放知识演化）、侧边抽屉直接预览 Markdown 原文与演化链、图形化审批草稿（`Keep` / `Discard`）与打分（`+1` / `-1`），以及 `obsidian://` 一键跳转原文。
-3. **模式 B · 单文件离线导出 & 公开站点集成（`mnemos graph --export` / `mnemos export --public`）**：
-   - 将脱敏图谱内嵌进单个独立 HTML 文件，双击浏览器即看，且自动作为公开知识库首页的知识星图。
-4. **模式 C · SQLite 五层防死锁保障**：
-   - `WAL` 读写分离 + `isolation_level=None` 强制 `BEGIN IMMEDIATE` + `busy_timeout=5000` + 跨进程 `filelock` 写锁串行化 + 事务外耗时计算与纯本地盘体检，确保 `serve` / `ui` / `scan` / `evolve` 并发运行时零死锁。
+   - **节点视觉编码**：按目录路径确定性自动着色（支持左侧可折叠知识树导航）、半径映射 `MemRL Q-value` 与连接度、自动隐藏/切换孤立节点、支持 A→B 最短路径高亮寻路与深浅双主题切换。
+   - **多维有向关系边**：涵盖 `wikilink`（显式引用）、`supersedes`（双时态替代链）、`derived_from`（因果溯源）及 6 类 AI 语义边（`solves` / `causes` / `depends_on` / `extends` / `contradicts` / `supersedes`），支持 Hover 浮层查看关系与理由。
+2. **实时交互工作台（`pnpm dev`）**：
+   - 后端集成 `chokidar` 文件监听与 `/api/events` SSE 推送，Vault 笔记改动后图谱实时自动刷新；
+   - 支持双时态时间轴回放、侧边抽屉查看 Markdown 原文、草稿一键 `合入原库 / 丢弃` 与卡片 `+1 / -1` 打分；
+   - 内置 **「个人抽象蒸馏」弹窗**（草稿审阅/编辑 → 同意或丢弃 → 分页历史版本）与 **「进化追踪」弹窗**（一键运行进化 + 实时回放多智能体每步工具调用、Critic 驳回与自修正轨迹）。
+3. **离线导出 & 公开站点（`mnemos export --public`）**：
+   - 按 `visibility: public` 过滤并二次脱敏，一键导出带交互知识图谱的公开静态站点。
+4. **SQLite 五层防死锁保障**：
+   - 基于 Node 22 原生 `node:sqlite`：`WAL` 读写分离 + `BEGIN IMMEDIATE` + `busy_timeout=5000` + 跨进程 `lockfile` 写锁串行化 + 事务外耗时计算与纯本地盘体检，确保多进程零死锁。
 
 ---
 
@@ -90,7 +92,7 @@
 
 | 所在环节 | 使用的算法 / 机制 | 参考来源 | 解决什么问题 |
 | :--- | :--- | :--- | :--- |
-| **初筛检索（Stage 1）** | `jieba` 预分词 + SQLite FTS5 加权 BM25（`title 5x / tags 3x / body 1x`）+ 可选本地 Ollama（`Qwen3-Embedding-0.6B` / `BGE-M3`）+ **RRF 倒数排名融合** | SIGIR 2009 RRF | 解决 SQLite 原生中文分词失效，并支持同义改写召回（无 Ollama 时自动降级纯 FTS5） |
+| **初筛检索（Stage 1）** | CJK 双字切分 + SQLite FTS5 加权 BM25（`title 5x / tags 3x / body 1x`）+ 可选本地 Ollama（`Qwen3-Embedding-0.6B` / `BGE-M3`）+ **RRF 倒数排名融合** | SIGIR 2009 RRF | 零原生 C++ 编译依赖解决中文分词召回，并支持语义近邻融合（无 Ollama 时自动降级纯 FTS5） |
 | **效用重排（Stage 2）** | **两阶段效用重排 + EMA Q-value 更新**：`Q_new = 0.8 * Q_old + 0.2 * r`，重排加成 `clip(0.3 * Q, -30%, +30%)` | **MemRL** | 让实战反复管用的卡片靠前、误导过的卡片降权，同时封顶 `±30%` 防止老高分卡霸榜 |
 | **强因果打分归因** | 仅对实际 `read` 过的卡片记分：人工 `±1.0`、显式验证 `±0.6`、被推翻 `-1.0`、被新卡引用 `+0.5` | Credit Assignment 实证规范 | 杜绝“时间窗猜关联”带来的打分噪声，保证每条分数都有明确因果证据 |
 | **写入准入与防投毒** | **五维准入过滤**（核心为内容类型先验：仅收 `pitfall` / `architecture` / `preference` / `workflow`）+ 脱敏防注入 | **A-MAC** (`arXiv:2603.04549`) + **OWASP ASI06** | 把闲聊碎片、临时报错日志、密钥与 Prompt Injection 直接挡在门外 |
@@ -152,9 +154,8 @@ pnpm --filter @mnemos/cli dev doctor          # 检查纯本地 WAL、Git 保护
 pnpm --filter @mnemos/cli dev scan            # SHA-256 增量扫描、构建图谱索引并刷新 _INDEX.md
 pnpm --filter @mnemos/cli dev recall "sqlite" # 终端实测 FTS5 + Ollama RRF + MemRL 两阶段召回
 
-# 独立启动后端 API (127.0.0.1:18765) 与前端知识图谱工作台 (127.0.0.1:5173)
-pnpm dev:api
-pnpm dev:web
+# 一键并行启动后端 API (127.0.0.1:18765) 与前端知识图谱工作台 (127.0.0.1:5173)
+pnpm dev
 ```
 
 ### Step 3：挂载 MCP 服务到你的 AI 客户端

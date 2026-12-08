@@ -23,6 +23,7 @@ export interface TraceEvent {
   kind: "start" | "tool_call" | "tool_result" | "final" | "error" | "gate";
   thought?: string;
   toolName?: string;
+  durationMs?: number;
   payload?: unknown;
 }
 
@@ -30,9 +31,11 @@ export class TraceLogger {
   public readonly runId: string;
   public readonly filePath: string;
   private readonly events: TraceEvent[] = [];
+  private readonly onEvent?: (event: TraceEvent) => void;
 
-  constructor(stateDir: string, runId?: string) {
+  constructor(stateDir: string, runId?: string, onEvent?: (event: TraceEvent) => void) {
     this.runId = runId ?? `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    this.onEvent = onEvent;
     const dir = path.join(path.resolve(stateDir), "traces");
     fs.mkdirSync(dir, { recursive: true });
     this.filePath = path.join(dir, `${this.runId}.jsonl`);
@@ -46,6 +49,7 @@ export class TraceLogger {
     };
     this.events.push(full);
     fs.appendFileSync(this.filePath, `${JSON.stringify(full)}\n`, "utf-8");
+    this.onEvent?.(full);
   }
 
   public getEvents(): TraceEvent[] {
@@ -161,15 +165,67 @@ export class AgentRuntime {
         });
       }
 
-      const envelope = await this.llm.completeJson(messages, StepEnvelopeSchema);
+      const stepStart = Date.now();
+      let envelope: z.infer<typeof StepEnvelopeSchema> | null = null;
+      let lastParseErr: unknown = null;
+
+      // Self-repair loop: if LLM emits invalid JSON or schema mismatch, feed error back up to 2 retries
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const raw = await this.llm.completeJson(messages, StepEnvelopeSchema);
+          envelope = StepEnvelopeSchema.parse(raw);
+          break;
+        } catch (err) {
+          lastParseErr = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          this.trace.log({
+            agent: opts.agentName,
+            step,
+            kind: "error",
+            durationMs: Date.now() - stepStart,
+            payload: { phase: "envelope_parse", attempt, error: msg },
+          });
+          if (attempt < 3) {
+            messages.push({
+              role: "user",
+              content:
+                `Your previous response failed strict JSON/schema validation (${msg}). ` +
+                `Repair it immediately and output ONLY a valid {"type":"tool_call",...} or {"type":"final",...} JSON object.`,
+            });
+          }
+        }
+      }
+
+      if (!envelope) {
+        throw lastParseErr instanceof Error ? lastParseErr : new Error(String(lastParseErr));
+      }
 
       if (envelope.type === "final") {
-        const parsed = opts.outputSchema.parse(envelope.result);
+        let parsed: TResult;
+        try {
+          parsed = opts.outputSchema.parse(envelope.result);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.trace.log({
+            agent: opts.agentName,
+            step,
+            kind: "error",
+            durationMs: Date.now() - stepStart,
+            payload: { phase: "final_schema", error: msg },
+          });
+          messages.push({ role: "assistant", content: JSON.stringify(envelope) });
+          messages.push({
+            role: "user",
+            content: `Final result did not match required output schema (${msg}). Please fix and return {"type":"final","thought":"...","result":{...}}.`,
+          });
+          continue;
+        }
         this.trace.log({
           agent: opts.agentName,
           step,
           kind: "final",
           thought: envelope.thought,
+          durationMs: Date.now() - stepStart,
           payload: parsed,
         });
         return { result: parsed, stepsUsed: step };
@@ -182,6 +238,7 @@ export class AgentRuntime {
         kind: "tool_call",
         thought: envelope.thought,
         toolName: envelope.toolName,
+        durationMs: Date.now() - stepStart,
         payload: envelope.toolInput,
       });
 
