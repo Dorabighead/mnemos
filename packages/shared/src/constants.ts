@@ -34,12 +34,39 @@ export const AI_SEMANTIC_EDGE_TYPES = [
 ] as const;
 
 export const CARD_TYPE_COLORS: Record<(typeof CARD_TYPES)[number], string> = {
-  pitfall: "#ef4444",
+  pitfall: "#e5484d",
   architecture: "#3b82f6",
-  workflow: "#10b981",
-  preference: "#a855f7",
-  note: "#64748b",
+  workflow: "#30a46c",
+  preference: "#8e4ec6",
+  note: "#71717a",
 };
+
+const FOLDER_PALETTE = [
+  "#3b82f6", // blue
+  "#30a46c", // emerald
+  "#f97316", // orange
+  "#8e4ec6", // purple
+  "#06b6d4", // cyan
+  "#e5484d", // rose
+  "#eab308", // amber
+  "#ec4899", // pink
+  "#14b8a6", // teal
+  "#6366f1", // indigo
+  "#84cc16", // lime
+  "#f43f5e", // crimson
+] as const;
+
+/** DRY single source for deterministic node coloring: explicit cardType color, or fixed 12-color palette by top-level folder/path. */
+export function getNodeColor(cardType: (typeof CARD_TYPES)[number], relPath: string): string {
+  if (cardType !== "note") return CARD_TYPE_COLORS[cardType];
+  const parts = relPath.replace(/\\/g, "/").split("/").filter(Boolean);
+  const key = parts.length > 1 ? parts[0]! : (parts[0] ?? "default");
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return FOLDER_PALETTE[hash % FOLDER_PALETTE.length] ?? FOLDER_PALETTE[0];
+}
 
 export const CARD_TYPE_LABELS: Record<(typeof CARD_TYPES)[number], string> = {
   pitfall: "踩坑",

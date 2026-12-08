@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  CARD_TYPE_COLORS,
   CARD_TYPE_LABELS,
   EDGE_TYPE_META,
   type Card,
@@ -9,6 +8,7 @@ import {
 } from "@mnemos/shared";
 import { fetchCard, fetchGraph, rateCard, sendEdgeFeedback } from "./api/client.js";
 import { GraphCanvas } from "./components/GraphCanvas.js";
+import { KnowledgeTree } from "./components/KnowledgeTree.js";
 import { PersonalDistillPanel } from "./components/PersonalDistillPanel.js";
 import "./styles.css";
 
@@ -17,6 +17,7 @@ export function App() {
     localStorage.getItem("mnemos-theme") === "light" ? "light" : "dark",
   );
   const [leftOpen, setLeftOpen] = useState<boolean>(true);
+  const [showIsolated, setShowIsolated] = useState<boolean>(false);
   const [graph, setGraph] = useState<GraphPayload | null>(null);
   const [selected, setSelected] = useState<Card | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
@@ -70,7 +71,20 @@ export function App() {
     setSelected(detail);
   }
 
-  const visibleEdges = (graph?.edges ?? []).filter((e) => activeEdges.has(e.edgeType));
+  const visibleEdges = useMemo(
+    () => (graph?.edges ?? []).filter((e) => activeEdges.has(e.edgeType)),
+    [graph, activeEdges],
+  );
+  const canvasNodes = useMemo(() => {
+    const all = graph?.nodes ?? [];
+    if (showIsolated || all.length <= 50) return all;
+    const connected = new Set<string>();
+    for (const e of visibleEdges) {
+      connected.add(e.source);
+      connected.add(e.target);
+    }
+    return all.filter((n) => connected.has(n.id));
+  }, [graph, visibleEdges, showIsolated]);
   const timeline = graph?.timeline ?? [];
   const timelineLabel =
     asOfIndex >= 0 && asOfIndex < timeline.length ? timeline[asOfIndex] : "最新";
@@ -102,6 +116,12 @@ export function App() {
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="搜索节点或标签..."
           />
+          <button
+            className="btn-subtle"
+            onClick={() => setShowIsolated((v) => !v)}
+          >
+            {showIsolated ? "仅看已关联" : "显示孤立点"}
+          </button>
           <button
             className="btn-subtle"
             onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
@@ -149,18 +169,11 @@ export function App() {
                 <span>知识目录</span>
                 <span>{graph?.nodes.length ?? 0}</span>
               </div>
-              <div className="node-list">
-                {(graph?.nodes ?? []).map((n) => (
-                  <button
-                    key={n.id}
-                    className={`node-row ${selected?.cardId === n.id ? "active" : ""}`}
-                    onClick={() => void handleSelect(n.id)}
-                  >
-                    <span className="type-dot" style={{ background: CARD_TYPE_COLORS[n.cardType] }} />
-                    <span className="node-row-title">{n.title}</span>
-                  </button>
-                ))}
-              </div>
+              <KnowledgeTree
+                nodes={graph?.nodes ?? []}
+                selectedId={selected?.cardId ?? null}
+                onSelectNode={(id) => void handleSelect(id)}
+              />
             </div>
 
             <div className="rail-footer">
@@ -171,7 +184,7 @@ export function App() {
 
         <main className="canvas-pane">
           <GraphCanvas
-            nodes={graph?.nodes ?? []}
+            nodes={canvasNodes}
             edges={visibleEdges}
             theme={theme}
             selectedId={selected?.cardId ?? null}
