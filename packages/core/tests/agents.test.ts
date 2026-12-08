@@ -79,8 +79,10 @@ function createTestEnv() {
 describe("Multi-Agent Self-Evolution Harness", () => {
   it("runs multi-step tool calls, Critic rejection -> Reflector self-correction, Git Gate, Distiller, and JSONL Trace", async () => {
     const { config, db } = createTestEnv();
-    // Seed a negative rating so Reflector pre-check (T16) sees real work
+    // Seed a negative rating so Reflector pre-check (T16) sees real work;
+    // clear auto-harvested benchmark so this test deterministically exercises LLM Critic rejection -> self-correction.
     recordCardFeedback(config, db, "c-bug", -1, "lock conflict recurred");
+    fs.rmSync(path.join(config.state_dir, "benchmarks"), { recursive: true, force: true });
 
     let reflectorRound = 0;
     let criticRound = 0;
