@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
   Card,
@@ -99,6 +100,14 @@ CREATE TABLE IF NOT EXISTS proposal_hits (
   run_id TEXT NOT NULL,
   approved_at TEXT NOT NULL,
   PRIMARY KEY (fingerprint, run_id)
+);
+
+CREATE TABLE IF NOT EXISTS transcript_cursors (
+  file_path TEXT PRIMARY KEY,
+  source_type TEXT NOT NULL,
+  byte_offset INTEGER NOT NULL DEFAULT 0,
+  file_mtime_ms INTEGER NOT NULL DEFAULT 0,
+  last_ingested_at TEXT NOT NULL
 );
 `;
 
@@ -953,6 +962,62 @@ export class StateDB implements GraphStorePort {
   public clearProposalHits(fingerprint: string): void {
     this.writeTx((db) => {
       db.prepare("DELETE FROM proposal_hits WHERE fingerprint = ?").run(fingerprint);
+    });
+  }
+
+  public getTranscriptCursor(
+    filePath: string,
+  ): { filePath: string; sourceType: string; byteOffset: number; fileMtimeMs: number; lastIngestedAt: string } | null {
+    const norm = path.resolve(filePath);
+    return this.readOnly((db) => {
+      const row = db
+        .prepare("SELECT * FROM transcript_cursors WHERE file_path = ?")
+        .get(norm) as Record<string, unknown> | undefined;
+      if (!row || row.file_path == null) return null;
+      return {
+        filePath: String(row.file_path),
+        sourceType: String(row.source_type),
+        byteOffset: Number(row.byte_offset ?? 0),
+        fileMtimeMs: Number(row.file_mtime_ms ?? 0),
+        lastIngestedAt: String(row.last_ingested_at ?? ""),
+      };
+    });
+  }
+
+  public upsertTranscriptCursor(
+    filePath: string,
+    sourceType: string,
+    byteOffset: number,
+    fileMtimeMs: number,
+  ): void {
+    const norm = path.resolve(filePath);
+    const now = utcNowIso();
+    this.writeTx((db) => {
+      db.prepare(
+        `INSERT OR REPLACE INTO transcript_cursors (file_path, source_type, byte_offset, file_mtime_ms, last_ingested_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      ).run(norm, sourceType, Math.max(0, Math.floor(byteOffset)), Math.floor(fileMtimeMs), now);
+    });
+  }
+
+  public listTranscriptCursors(): Array<{
+    filePath: string;
+    sourceType: string;
+    byteOffset: number;
+    fileMtimeMs: number;
+    lastIngestedAt: string;
+  }> {
+    return this.readOnly((db) => {
+      const rows = db
+        .prepare("SELECT * FROM transcript_cursors ORDER BY last_ingested_at DESC")
+        .all() as Array<Record<string, unknown>>;
+      return rows.map((row) => ({
+        filePath: String(row.file_path),
+        sourceType: String(row.source_type),
+        byteOffset: Number(row.byte_offset ?? 0),
+        fileMtimeMs: Number(row.file_mtime_ms ?? 0),
+        lastIngestedAt: String(row.last_ingested_at ?? ""),
+      }));
     });
   }
 }

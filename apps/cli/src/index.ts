@@ -11,6 +11,7 @@ import {
   exportPublicWiki,
   gcExpiredDrafts,
   hybridSearchCards,
+  ingestTranscripts,
   isCloudSyncPath,
   listDrafts,
   loadConfig,
@@ -46,6 +47,7 @@ export async function runCli(argv: string[], deps?: CliDeps): Promise<unknown> {
       "  serve [--readonly]                                  启动单进程 stdio MCP 服务",
       "  ui                                                  启动本地 API 与知识图谱工作台入口",
       "  graph --export <file>                               导出单文件离线脱敏知识图谱 HTML",
+      "  ingest [--dry-run] [--limit 5]                      只读增量扫描本地 AI 会话记录并双轨沉淀",
       "  evolve [--once] [--daemon] [--interval 60] [--auto-promote]  执行或定时守护多智能体自进化",
       "  export --public --out <dir>                         脱敏导出公开知识库与图谱 JSON",
     ].join("\n");
@@ -118,6 +120,13 @@ export async function runCli(argv: string[], deps?: CliDeps): Promise<unknown> {
     const outFile = expIdx >= 0 ? rest[expIdx + 1] : undefined;
     if (!outFile) throw new Error("Usage: mnemos graph --export <file.html>");
     return exportGraphHtml(config, db, outFile);
+  }
+  if (cmd === "ingest") {
+    const dryRun = rest.includes("--dry-run");
+    const limitIdx = rest.indexOf("--limit");
+    const maxSessions = limitIdx >= 0 ? Number(rest[limitIdx + 1] ?? "5") : undefined;
+    const llm = dryRun ? undefined : createLLMClient(config);
+    return await ingestTranscripts(config, db, { llm, dryRun, maxSessions });
   }
   if (cmd === "evolve") {
     const llm = createLLMClient(config);

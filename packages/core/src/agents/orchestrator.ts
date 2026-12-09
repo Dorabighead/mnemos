@@ -11,6 +11,7 @@ import { runReflectorAgent, type ReflectorOutput } from "./reflector-agent.js";
 import { AgentRuntime, TraceLogger, type TraceEvent } from "./runtime.js";
 import { createAgentTools } from "./tools.js";
 import { runWeaverAgent } from "./weaver-agent.js";
+import { ingestTranscripts } from "../ingestion/ingestor.js";
 
 export interface EvolutionRunSummary {
   runId: string;
@@ -75,9 +76,17 @@ export async function runMultiAgentEvolution(
   const tools = createAgentTools(config, db);
   const evaluator = deps.evaluator ?? new BuiltinMemRSIEvaluator(config, db);
 
-  // Stage 1: Score, GC & Baseline Eval (vault-only baseline)
+  // Stage 1: Score, GC, Optional Transcript Ingestion & Baseline Eval (vault-only baseline)
   const baselineEval = await evaluator.evaluate({ includeDrafts: false });
   const gcRemoved = gcExpiredDrafts(config);
+  let harvestedSignals: string[] = [];
+  if (config.transcripts?.enabled && config.transcripts.sources.length > 0) {
+    const ingested = await ingestTranscripts(config, db, {
+      llm: deps.llm,
+      onEvent: deps.onEvent,
+    });
+    harvestedSignals = ingested.personalSignals;
+  }
   const scan = scanVaultAndDrafts(config, db);
 
   // Stage 2: WeaverAgent (incremental cursor via woven_at + targetId existence validation)
@@ -208,12 +217,17 @@ export async function runMultiAgentEvolution(
     }
   }
 
-  // Stage 5: Watermarked DistillerAgent (T12)
+  // Stage 5: Watermarked DistillerAgent (T12 + transcript harvested signals)
   let distillationDraftVersion: number | null = null;
-  const hasExplicitSignals = Boolean(deps.recentDistillSignals && deps.recentDistillSignals.length > 0);
-  if (hasExplicitSignals) {
-    const distilled = await runDistillerAgent(db, runtime, tools, deps.recentDistillSignals!);
-    distillationDraftVersion = distilled.proposedVersion;
+  const combinedExplicit = [
+    ...(deps.recentDistillSignals ?? []),
+    ...harvestedSignals,
+  ];
+  if (combinedExplicit.length > 0) {
+    if (!db.getDistillationPage(1, 1).pendingDraft) {
+      const distilled = await runDistillerAgent(db, runtime, tools, combinedExplicit);
+      distillationDraftVersion = distilled.proposedVersion;
+    }
   } else {
     const pending = db.getDistillationPage(1, 1).pendingDraft;
     if (!pending) {
