@@ -421,6 +421,9 @@ describe("Multi-Agent Self-Evolution Harness", () => {
     const repeatLlm: LLMPort = {
       async completeJson<T>(messages: LLMMessage[], schema: z.ZodType<T>): Promise<T> {
         const system = messages[0]?.content ?? "";
+        if (system.includes("You are WeaverAgent")) {
+          return schema.parse({ type: "final", thought: "no new edges", result: { relations: [] } });
+        }
         if (system.includes("You are ReflectorAgent")) {
           return schema.parse({
             type: "final",

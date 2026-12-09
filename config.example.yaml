@@ -33,7 +33,7 @@ embedding:
 # Interactive knowledge graph visualization & local Web workbench
 graph:
   host: "127.0.0.1"
-  port: 8765
+  port: 18765
   semantic_threshold: 0.78
   max_semantic_edges_per_node: 3
   max_nodes: 2000
