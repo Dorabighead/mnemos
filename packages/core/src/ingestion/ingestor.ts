@@ -8,7 +8,35 @@ import type { LLMPort } from "../ports/index.js";
 import type { StateDB } from "../storage/db.js";
 import { createDraft } from "../storage/drafts.js";
 import { scanVaultAndDrafts } from "../storage/vault.js";
-import { DeclarativeJsonlIngestorPlugin, type IngestorPlugin } from "./parsers.js";
+import {
+  DeclarativeJsonlIngestorPlugin,
+  type IngestorPlugin,
+  type TranscriptTurn,
+} from "./parsers.js";
+
+/** Split turns into batches bounded by BOTH maxTurns and maxChars (never dropping a turn). */
+export function chunkTurnsByBudget(
+  turns: TranscriptTurn[],
+  maxTurns: number,
+  maxChars = 24_000,
+): TranscriptTurn[][] {
+  const batches: TranscriptTurn[][] = [];
+  let current: TranscriptTurn[] = [];
+  let currentChars = 0;
+
+  for (const t of turns) {
+    const tLen = t.text.length + 24;
+    if (current.length > 0 && (current.length >= maxTurns || currentChars + tLen > maxChars)) {
+      batches.push(current);
+      current = [];
+      currentChars = 0;
+    }
+    current.push(t);
+    currentChars += tLen;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
 
 export interface IngestSummary {
   runId: string | null;
@@ -39,6 +67,7 @@ export async function ingestTranscripts(
     llm?: LLMPort;
     dryRun?: boolean;
     maxSessions?: number;
+    maxCharsPerBatch?: number;
     plugin?: IngestorPlugin;
     onEvent?: (event: TraceEvent) => void;
   },
@@ -90,8 +119,8 @@ export async function ingestTranscripts(
 
     if (runtime && turns.length > 0) {
       const label = `${file.sourceName}:${path.basename(file.filePath)}`;
-      for (let i = 0; i < turns.length; i += batchSize) {
-        const batch = turns.slice(i, i + batchSize);
+      const batches = chunkTurnsByBudget(turns, batchSize, opts?.maxCharsPerBatch ?? 24_000);
+      for (const batch of batches) {
         const { output } = await runHarvesterAgent(runtime, tools, label, batch);
         batchesProcessed += 1;
 
