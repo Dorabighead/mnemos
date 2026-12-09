@@ -36,7 +36,6 @@ export async function runHarvesterAgent(
   }
 
   const transcriptBlock = turns
-    .slice(0, 40)
     .map((t, idx) => `[${idx + 1}][${t.role.toUpperCase()}] ${t.text}`)
     .join("\n");
 

@@ -11,6 +11,7 @@ import {
   exportPublicWiki,
   gcExpiredDrafts,
   hybridSearchCards,
+  inferTranscriptSourceConfig,
   ingestTranscripts,
   isCloudSyncPath,
   listDrafts,
@@ -47,7 +48,7 @@ export async function runCli(argv: string[], deps?: CliDeps): Promise<unknown> {
       "  serve [--readonly]                                  启动单进程 stdio MCP 服务",
       "  ui                                                  启动本地 API 与知识图谱工作台入口",
       "  graph --export <file>                               导出单文件离线脱敏知识图谱 HTML",
-      "  ingest [--dry-run] [--limit 5]                      只读增量扫描本地 AI 会话记录并双轨沉淀",
+      "  ingest [--dry-run] [--limit 5] [--discover <dir>]   只读增量扫描对话记录 / AI 自动推导数据源配置",
       "  evolve [--once] [--daemon] [--interval 60] [--auto-promote]  执行或定时守护多智能体自进化",
       "  export --public --out <dir>                         脱敏导出公开知识库与图谱 JSON",
     ].join("\n");
@@ -122,6 +123,13 @@ export async function runCli(argv: string[], deps?: CliDeps): Promise<unknown> {
     return exportGraphHtml(config, db, outFile);
   }
   if (cmd === "ingest") {
+    const discIdx = rest.indexOf("--discover");
+    if (discIdx >= 0) {
+      const targetDir = rest[discIdx + 1];
+      if (!targetDir) throw new Error("Usage: mnemos ingest --discover <dir>");
+      const llm = createLLMClient(config);
+      return await inferTranscriptSourceConfig(targetDir, llm);
+    }
     const dryRun = rest.includes("--dry-run");
     const limitIdx = rest.indexOf("--limit");
     const maxSessions = limitIdx >= 0 ? Number(rest[limitIdx + 1] ?? "5") : undefined;
