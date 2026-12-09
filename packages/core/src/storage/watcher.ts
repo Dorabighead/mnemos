@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import chokidar, { type FSWatcher } from "chokidar";
 import type { MnemosConfig } from "@mnemos/shared";
@@ -47,6 +48,43 @@ export function startVaultWatcher(
   watcher.on("unlink", (fp) => {
     if (fp.endsWith(".md")) triggerRescan();
   });
+
+  return {
+    close: async () => {
+      if (timer) clearTimeout(timer);
+      await watcher.close();
+    },
+  };
+}
+
+/**
+ * Watch `.mnemos-state/traces/` so external CLI runs (`mnemos ingest` / `mnemos evolve`)
+ * trigger live SSE `trace_updated` events in the Web EvolutionTraceModal.
+ */
+export function startTraceWatcher(
+  stateDir: string,
+  onUpdated: (runId: string) => void,
+): { close: () => Promise<void> } {
+  const traceDir = path.join(path.resolve(stateDir), "traces");
+  fs.mkdirSync(traceDir, { recursive: true });
+
+  let timer: NodeJS.Timeout | null = null;
+  let lastRunId = "";
+  const emit = (fp: string) => {
+    if (!fp.endsWith(".jsonl")) return;
+    lastRunId = path.basename(fp, ".jsonl");
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (lastRunId) onUpdated(lastRunId);
+    }, 300);
+  };
+
+  const watcher: FSWatcher = chokidar.watch(traceDir, {
+    ignoreInitial: true,
+    awaitWriteFinish: { stabilityThreshold: 150, pollInterval: 50 },
+  });
+  watcher.on("add", emit);
+  watcher.on("change", emit);
 
   return {
     close: async () => {

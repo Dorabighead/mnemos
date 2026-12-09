@@ -4,14 +4,6 @@ import forceAtlas2 from "graphology-layout-forceatlas2";
 import Sigma from "sigma";
 import { EDGE_TYPE_META, getNodeColor, type GraphNode, type SemanticEdge } from "@mnemos/shared";
 
-const MUTED_NODE_COLOR: Record<GraphNode["cardType"], string> = {
-  pitfall: "#e5484d",
-  architecture: "#3b82f6",
-  workflow: "#30a46c",
-  preference: "#8e4ec6",
-  note: "#71717a",
-};
-
 interface GraphCanvasProps {
   nodes: GraphNode[];
   edges: SemanticEdge[];
@@ -128,10 +120,11 @@ export function GraphCanvas({
       nodeReducer: (node, data) => {
         const { theme: curTheme, selectedId: sel, highlightPath: hp, searchQuery: sq } = stateRef.current;
         const hov = hoveredNodeRef.current;
-        const focus = hov || sel;
+        const rawFocus = hov || sel;
+        const focus = rawFocus && graph.hasNode(rawFocus) ? rawFocus : null;
         const q = sq.trim().toLowerCase();
         const isLight = curTheme === "light";
-        const dimColor = isLight ? "#e4e4e7" : "#222226";
+        const dimColor = isLight ? "#a1a1aa" : "#52525b";
         const raw = data as Record<string, unknown>;
 
         const res = { ...data };
@@ -179,7 +172,8 @@ export function GraphCanvas({
         const { theme: curTheme, selectedId: sel, highlightPath: hp } = stateRef.current;
         const hov = hoveredNodeRef.current;
         const hovEdge = hoveredEdgeKeyRef.current;
-        const focus = hov || sel;
+        const rawFocus = hov || sel;
+        const focus = rawFocus && graph.hasNode(rawFocus) ? rawFocus : null;
         const isLight = curTheme === "light";
         const res = { ...data };
         if (hp.length > 1) {
@@ -209,7 +203,7 @@ export function GraphCanvas({
             res.zIndex = 2;
           }
         } else {
-          res.color = isLight ? "#c4c4cc" : "#34343c";
+          res.color = isLight ? "#9ca3af" : "#52525b";
         }
         return res;
       },

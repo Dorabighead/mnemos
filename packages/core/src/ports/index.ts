@@ -6,8 +6,16 @@ export interface LLMMessage {
   content: string;
 }
 
+export interface LLMUsageStats {
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
 export interface LLMPort {
   completeJson<T>(messages: LLMMessage[], schema: z.ZodType<T>): Promise<T>;
+  getUsageStats?(): LLMUsageStats;
 }
 
 export interface EvalResult {

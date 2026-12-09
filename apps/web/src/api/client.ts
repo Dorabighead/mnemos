@@ -205,6 +205,30 @@ export async function triggerEvolutionRun(): Promise<{ mode: string; runId?: str
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({}),
   });
-  if (!res.ok) throw new Error(`Evolution run failed: ${res.status}`);
+  await assertOk(res, "Evolution run");
   return (await res.json()) as { mode: string; runId?: string; summary?: { runId?: string } };
+}
+
+export async function triggerIngestRun(): Promise<{
+  runId: string | null;
+  filesProcessed: number;
+  batchesProcessed: number;
+  draftIds: string[];
+  stoppedByBudget?: boolean;
+  tokenUsage?: { totalTokens: number; calls: number };
+}> {
+  const res = await fetch("/api/ingest", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  await assertOk(res, "Transcript ingest");
+  return (await res.json()) as {
+    runId: string | null;
+    filesProcessed: number;
+    batchesProcessed: number;
+    draftIds: string[];
+    stoppedByBudget?: boolean;
+    tokenUsage?: { totalTokens: number; calls: number };
+  };
 }

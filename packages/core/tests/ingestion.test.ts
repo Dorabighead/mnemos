@@ -122,6 +122,8 @@ function setupTranscriptEnv() {
       enabled: true,
       max_sessions_per_run: 5,
       turns_per_batch: 40,
+      max_tokens_per_run: 0,
+      max_llm_calls: 0,
       sources: [
         TranscriptSourceSchema.parse({
           name: "antigravity",
@@ -286,6 +288,8 @@ describe("Declarative Transcript Ingestor, Batch Cursor & AI --discover (Issue #
         enabled: true,
         max_sessions_per_run: 5,
         turns_per_batch: 40,
+        max_tokens_per_run: 0,
+        max_llm_calls: 0,
         sources: [TranscriptSourceSchema.parse({ name: "long", path: logDir })],
       },
     };
@@ -365,5 +369,85 @@ describe("Declarative Transcript Ingestor, Batch Cursor & AI --discover (Issue #
     const batches = chunkTurnsByBudget(turns, 40, 120);
     expect(batches.length).toBeGreaterThanOrEqual(2);
     expect(batches.reduce((sum, b) => sum + b.length, 0)).toBe(turns.length);
+  });
+
+  it("supports unlimited max_sessions_per_run=0, emits live progress, and pauses cleanly with saved cursor on token/call budget limit (Issue #13)", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mnemos-budget-test-"));
+    const vault = path.join(dir, "vault");
+    fs.mkdirSync(path.join(vault, "02-Notes", "Troubleshooting"), { recursive: true });
+    const logDir = path.join(dir, "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+
+    for (let i = 1; i <= 3; i++) {
+      fs.writeFileSync(
+        path.join(logDir, `s${i}.jsonl`),
+        JSON.stringify({ role: "user", content: `Session ${i} durable pitfall note about WAL` }) + "\n",
+        "utf-8",
+      );
+    }
+
+    const config: MnemosConfig = {
+      vault: {
+        root: vault,
+        allowlist: ["02-Notes"],
+        auto_moc_file: "_INDEX.md",
+        routing: { pitfall: "02-Notes/Troubleshooting" },
+      },
+      drafts_dir: path.join(dir, ".mnemos-drafts"),
+      draft_ttl_days: 14,
+      state_dir: path.join(dir, ".mnemos-state"),
+      graph: { host: "127.0.0.1", port: 18765, max_nodes: 2000 },
+      evolution_service: {
+        executor: "api",
+        base_url: "https://api.deepseek.com/v1",
+        model: "deepseek-chat",
+        api_key_env: "MNEMOS_LLM_API_KEY",
+        evaluator: "builtin",
+        auto_promote_after: 3,
+      },
+      transcripts: {
+        enabled: true,
+        max_sessions_per_run: 0, // unlimited!
+        turns_per_batch: 40,
+        max_tokens_per_run: 1000,
+        max_llm_calls: 0,
+        sources: [TranscriptSourceSchema.parse({ name: "budget", path: logDir })],
+      },
+    };
+    const db = new StateDB(config);
+
+    let callCount = 0;
+    const meteredLlm: LLMPort = {
+      async completeJson<T>(_messages: LLMMessage[], schema: z.ZodType<T>): Promise<T> {
+        callCount += 1;
+        return schema.parse({ type: "final", thought: "ok", result: { proposals: [], personalSignals: [] } });
+      },
+      getUsageStats() {
+        return {
+          calls: callCount,
+          promptTokens: callCount * 400,
+          completionTokens: callCount * 200,
+          totalTokens: callCount * 600,
+        };
+      },
+    };
+
+    const progressLines: string[] = [];
+    // Run 1: after 2 calls = 1200 tokens >= 1000 budget -> stops cleanly after 2 files!
+    const r1 = await ingestTranscripts(config, db, {
+      llm: meteredLlm,
+      onProgress: (m) => progressLines.push(m),
+    });
+    expect(r1.stoppedByBudget).toBe(true);
+    expect(r1.filesProcessed).toBe(2);
+    expect(r1.tokenUsage.totalTokens).toBe(1200);
+    expect(progressLines.some((l) => l.includes("pending=3"))).toBe(true);
+    expect(progressLines.some((l) => l.includes("paused cleanly"))).toBe(true);
+
+    // Run 2: resumes from saved cursor and finishes the remaining 1 file!
+    const r2 = await ingestTranscripts(config, db, { llm: meteredLlm });
+    expect(r2.stoppedByBudget).toBe(false);
+    expect(r2.filesPending).toBe(1);
+    expect(r2.filesProcessed).toBe(1);
   });
 });

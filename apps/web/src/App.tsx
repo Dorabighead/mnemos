@@ -53,6 +53,11 @@ export function App() {
           ? ((await (await fetch(`/api/graph?${params.toString()}`)).json()) as GraphPayload)
           : await fetchGraph();
       setGraph(data);
+      const validIds = new Set(data.nodes.map((n) => n.id));
+      setSelected((prev) => (prev && validIds.has(prev.cardId) ? prev : null));
+      setFocusId((prev) => (prev && validIds.has(prev) ? prev : null));
+      setPathStartId((prev) => (prev && validIds.has(prev) ? prev : null));
+      setHighlightPath((prev) => (prev.length > 0 && prev.every((id) => validIds.has(id)) ? prev : []));
       if (asOfIndex === -1 && data.timeline.length > 0) {
         setAsOfIndex(data.timeline.length);
       }

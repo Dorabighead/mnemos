@@ -167,8 +167,10 @@ export const TranscriptSourceSchema = z.object({
 
 export const TranscriptsConfigSchema = z.object({
   enabled: z.boolean().default(false),
-  max_sessions_per_run: z.number().int().min(1).max(50).default(5),
+  max_sessions_per_run: z.number().int().min(0).nullable().default(5),
   turns_per_batch: z.number().int().min(5).max(100).default(40),
+  max_tokens_per_run: z.number().int().min(0).default(0),
+  max_llm_calls: z.number().int().min(0).default(0),
   sources: z.array(TranscriptSourceSchema).default([]),
 });
 

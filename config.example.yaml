@@ -57,8 +57,10 @@ evolution_service:
 # Run `mnemos ingest --discover <any-agent-log-dir>` to let AI auto-generate a source entry for Claude/Codex/Antigravity/WorkBuddy/etc.
 transcripts:
   enabled: false
-  max_sessions_per_run: 5
+  max_sessions_per_run: 5      # Set 0 or null for unlimited incremental scan
   turns_per_batch: 40
+  max_tokens_per_run: 0        # Optional token budget circuit-breaker (0 = unlimited)
+  max_llm_calls: 0             # Optional LLM call circuit-breaker (0 = unlimited)
   sources:
     - name: "antigravity"
       path: "~/.gemini/antigravity/brain"
