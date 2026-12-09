@@ -131,7 +131,7 @@ export const MnemosConfigSchema = z.object({
   graph: z
     .object({
       host: z.string().default("127.0.0.1"),
-      port: z.number().int().default(8765),
+      port: z.number().int().default(18765),
       max_nodes: z.number().int().default(2000),
     })
     .default({}),

@@ -131,11 +131,13 @@ export function createApiApp(
       const keepAlive = setInterval(() => {
         void stream.writeSSE({ event: "ping", data: "1" });
       }, 25_000);
-      stream.onAbort(() => {
-        clearInterval(keepAlive);
-        sseListeners.delete(emit);
+      await new Promise<void>((resolve) => {
+        stream.onAbort(() => {
+          clearInterval(keepAlive);
+          sseListeners.delete(emit);
+          resolve();
+        });
       });
-      await new Promise(() => {});
     }),
   );
 

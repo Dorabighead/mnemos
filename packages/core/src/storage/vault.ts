@@ -358,18 +358,27 @@ export function promoteDraftToVault(
     } catch {
       // Ignore on fresh repos without HEAD
     }
-    execFileSync("git", ["-C", vaultRoot, "add", "--", ...rels], { stdio: "ignore" });
     try {
+      execFileSync("git", ["-C", vaultRoot, "add", "--", ...rels], { stdio: "pipe" });
       execFileSync(
         "git",
         ["-C", vaultRoot, "commit", "-m", `mnemos: promote ${promotedId}`, "--", ...rels],
-        { stdio: "ignore" },
+        { stdio: "pipe" },
       );
       gitCommit = execFileSync("git", ["-C", vaultRoot, "rev-parse", "--short", "HEAD"], {
         encoding: "utf-8",
       }).trim();
-    } catch {
+    } catch (err: unknown) {
       gitCommit = null;
+      const stderr =
+        err && typeof err === "object" && "stderr" in err && (err as { stderr?: Buffer | string }).stderr
+          ? String((err as { stderr?: Buffer | string }).stderr).trim()
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      const reason = stderr.split(/\r?\n/)[0]?.slice(0, 160) || "unknown git error";
+      warnings.push(`git_commit_failed: ${reason}`);
+      console.warn(`[mnemos] git auto-commit failed for ${promotedId}: ${reason}`);
     }
   }
 

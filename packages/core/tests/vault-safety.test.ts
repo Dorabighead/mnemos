@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import type { MnemosConfig } from "@mnemos/shared";
+import { MnemosConfigSchema, type MnemosConfig } from "@mnemos/shared";
 import { StateDB } from "../src/storage/db.js";
 import { createDraft, sanitizeText } from "../src/storage/drafts.js";
 import { promoteDraftToVault, scanVaultAndDrafts } from "../src/storage/vault.js";
@@ -144,5 +144,29 @@ describe("Vault safety & secret redaction (T02-T04)", () => {
 
     const dbNeg = sanitizeText("Docs available at https://example.com/guide/postgres");
     expect(dbNeg.cleaned).toBe("Docs available at https://example.com/guide/postgres");
+  });
+
+  it("uses unified default port 18765 and surfaces git commit failure in warnings", () => {
+    const parsed = MnemosConfigSchema.parse({
+      vault: { root: "/tmp/v" },
+      drafts_dir: "/tmp/d",
+      state_dir: "/tmp/s",
+    });
+    expect(parsed.graph.port).toBe(18765);
+
+    const { vault, config, db } = setupGitVault();
+    // Simulate a locked .git/index.lock so git add/commit fails deterministically
+    fs.writeFileSync(path.join(vault, ".git", "index.lock"), "locked", "utf-8");
+
+    const draft = createDraft(config, {
+      action: "ADD",
+      cardType: "pitfall",
+      title: "git-lock-warning-test",
+      body: "Verify that git auto-commit failure is surfaced in warnings instead of silently swallowed.",
+      provenance: "test-git-warn",
+    });
+    const promo = promoteDraftToVault(config, db, draft.cardId);
+    expect(promo.gitCommit).toBeNull();
+    expect(promo.warnings.some((w) => w.startsWith("git_commit_failed:"))).toBe(true);
   });
 });
