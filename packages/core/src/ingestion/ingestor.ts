@@ -38,6 +38,40 @@ export function chunkTurnsByBudget(
   return batches;
 }
 
+export type IngestProgressEvent =
+  | { kind: "start"; discovered: number; pending: number; target: number; dryRun: boolean }
+  | {
+      kind: "batch_start";
+      fileIndex: number;
+      totalFiles: number;
+      label: string;
+      batchIndex: number;
+      totalBatches: number;
+    }
+  | { kind: "draft"; cardId: string; cardType: string; title: string }
+  | { kind: "signal"; text: string }
+  | {
+      kind: "batch_done";
+      fileIndex: number;
+      totalFiles: number;
+      label: string;
+      batchIndex: number;
+      totalBatches: number;
+      draftsTotal: number;
+      signalsTotal: number;
+      totalTokens: number;
+    }
+  | { kind: "budget_stop"; reason: string; totalTokens: number }
+  | {
+      kind: "done";
+      filesProcessed: number;
+      totalFiles: number;
+      draftsTotal: number;
+      signalsTotal: number;
+      totalTokens: number;
+      stoppedByBudget: boolean;
+    };
+
 export interface IngestSummary {
   runId: string | null;
   dryRun: boolean;
@@ -80,6 +114,7 @@ export async function ingestTranscripts(
     plugin?: IngestorPlugin;
     onEvent?: (event: TraceEvent) => void;
     onProgress?: (message: string) => void;
+    onProgressEvent?: (event: IngestProgressEvent) => void;
   },
 ): Promise<IngestSummary> {
   const tCfg = config.transcripts;
@@ -100,9 +135,17 @@ export async function ingestTranscripts(
   });
   const targetTotal = Math.min(pendingFiles.length, maxSessions);
 
+  const resolvedTarget = Number.isFinite(targetTotal) ? targetTotal : pendingFiles.length;
   opts?.onProgress?.(
-    `[mnemos ingest] discovered=${discovered.length} pending=${pendingFiles.length} target=${Number.isFinite(targetTotal) ? targetTotal : pendingFiles.length}${dryRun ? " (dry-run)" : ""}`,
+    `[mnemos ingest] discovered=${discovered.length} pending=${pendingFiles.length} target=${resolvedTarget}${dryRun ? " (dry-run)" : ""}`,
   );
+  opts?.onProgressEvent?.({
+    kind: "start",
+    discovered: discovered.length,
+    pending: pendingFiles.length,
+    target: resolvedTarget,
+    dryRun,
+  });
 
   let filesProcessed = 0;
   let turnsParsed = 0;
@@ -149,6 +192,11 @@ export async function ingestTranscripts(
     if (budgetMsg) {
       stoppedByBudget = true;
       opts?.onProgress?.(`[mnemos ingest] paused cleanly: ${budgetMsg} (cursor saved)`);
+      opts?.onProgressEvent?.({
+        kind: "budget_stop",
+        reason: budgetMsg,
+        totalTokens: getCurrentUsage().totalTokens,
+      });
       trace?.log({
         agent: "Ingestor",
         step: batchesProcessed,
@@ -191,6 +239,11 @@ export async function ingestTranscripts(
           opts?.onProgress?.(
             `[${filesProcessed}/${targetTotal}] ${label} paused at batch ${bIdx + 1}/${batches.length}: ${innerBudget}`,
           );
+          opts?.onProgressEvent?.({
+            kind: "budget_stop",
+            reason: innerBudget,
+            totalTokens: getCurrentUsage().totalTokens,
+          });
           trace?.log({
             agent: "Ingestor",
             step: batchesProcessed,
@@ -202,6 +255,14 @@ export async function ingestTranscripts(
         }
 
         const batch = batches[bIdx]!;
+        opts?.onProgressEvent?.({
+          kind: "batch_start",
+          fileIndex: filesProcessed,
+          totalFiles: resolvedTarget,
+          label,
+          batchIndex: bIdx + 1,
+          totalBatches: batches.length,
+        });
         const { output, stepsUsed } = await runHarvesterAgent(runtime, tools, label, batch);
         fallbackCalls += stepsUsed;
         batchesProcessed += 1;
@@ -223,13 +284,22 @@ export async function ingestTranscripts(
             });
             draftIds.push(created.cardId);
             batchDrafts += 1;
+            opts?.onProgressEvent?.({
+              kind: "draft",
+              cardId: created.cardId,
+              cardType: prop.cardType,
+              title: prop.title,
+            });
           } catch {
             // A-MAC rejected a low-quality proposal; safely skip
           }
         }
 
         for (const sig of output.personalSignals) {
-          if (!personalSignals.includes(sig)) personalSignals.push(sig);
+          if (!personalSignals.includes(sig)) {
+            personalSignals.push(sig);
+            opts?.onProgressEvent?.({ kind: "signal", text: sig });
+          }
         }
 
         const batchEndOffset = batch[batch.length - 1]?.endOffset ?? nextOffset;
@@ -238,6 +308,17 @@ export async function ingestTranscripts(
         opts?.onProgress?.(
           `[${filesProcessed}/${targetTotal}] ${label} (batch ${bIdx + 1}/${batches.length}) -> +${batchDrafts} drafts, ${u.totalTokens} tokens`,
         );
+        opts?.onProgressEvent?.({
+          kind: "batch_done",
+          fileIndex: filesProcessed,
+          totalFiles: resolvedTarget,
+          label,
+          batchIndex: bIdx + 1,
+          totalBatches: batches.length,
+          draftsTotal: draftIds.length,
+          signalsTotal: personalSignals.length,
+          totalTokens: u.totalTokens,
+        });
       }
     }
 
@@ -264,6 +345,15 @@ export async function ingestTranscripts(
   }
 
   const finalUsage = getCurrentUsage();
+  opts?.onProgressEvent?.({
+    kind: "done",
+    filesProcessed,
+    totalFiles: resolvedTarget,
+    draftsTotal: draftIds.length,
+    signalsTotal: personalSignals.length,
+    totalTokens: finalUsage.totalTokens,
+    stoppedByBudget,
+  });
   trace?.log({
     agent: "Ingestor",
     step: batchesProcessed,
