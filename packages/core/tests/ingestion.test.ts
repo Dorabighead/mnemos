@@ -8,8 +8,12 @@ import type { LLMMessage, LLMPort } from "../src/ports/index.js";
 import { StateDB } from "../src/storage/db.js";
 import { listDrafts } from "../src/storage/drafts.js";
 import { scanVaultAndDrafts } from "../src/storage/vault.js";
-import { inferTranscriptSourceConfig } from "../src/ingestion/parsers.js";
-import { ingestTranscripts } from "../src/ingestion/ingestor.js";
+import {
+  headTailTruncate,
+  inferTranscriptSourceConfig,
+  parseAndDenoiseTranscript,
+} from "../src/ingestion/parsers.js";
+import { chunkTurnsByBudget, ingestTranscripts } from "../src/ingestion/ingestor.js";
 
 function setupTranscriptEnv() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mnemos-ingest-test-"));
@@ -328,5 +332,38 @@ describe("Declarative Transcript Ingestor, Batch Cursor & AI --discover (Issue #
     expect(sampleSeen).toContain("speaker");
     expect(res.source.role_paths).toEqual(["speaker"]);
     expect(res.source.content_paths).toEqual(["body.markdown"]);
+  });
+
+  it("preserves short user corrections, skips pure filler, head/tail truncates long code blocks, and splits batches by char budget (Issue #11)", () => {
+    const bigMiddle = "x".repeat(1200);
+    const chunk = [
+      JSON.stringify({ role: "user", content: "好的" }),
+      JSON.stringify({ role: "user", content: "ok!" }),
+      JSON.stringify({ role: "user", content: "别自动推送" }),
+      JSON.stringify({ role: "user", content: "不要用 &&" }),
+      JSON.stringify({
+        role: "assistant",
+        content: `\`\`\`ts\nfunction criticalInit() {\n${bigMiddle}\nthrow new Error("EACCES_TAIL_ROOT_CAUSE");\n}\n\`\`\``,
+      }),
+    ].join("\n") + "\n";
+
+    const src = TranscriptSourceSchema.parse({ name: "test", path: "/tmp" });
+    const { turns } = parseAndDenoiseTranscript(chunk, 0, src);
+
+    // Pure filler ("好的", "ok!") skipped; short corrections ("别自动推送", "不要用 &&") preserved!
+    expect(turns.length).toBe(3);
+    expect(turns[0]?.text).toBe("别自动推送");
+    expect(turns[1]?.text).toBe("不要用 &&");
+
+    // Long code block keeps BOTH head signature and tail root cause
+    expect(turns[2]?.text).toContain("function criticalInit()");
+    expect(turns[2]?.text).toContain("EACCES_TAIL_ROOT_CAUSE");
+    expect(turns[2]?.text).toContain("[omitted ");
+
+    // headTailTruncate sanity + char-budget batching
+    expect(headTailTruncate("short", 100)).toBe("short");
+    const batches = chunkTurnsByBudget(turns, 40, 120);
+    expect(batches.length).toBeGreaterThanOrEqual(2);
+    expect(batches.reduce((sum, b) => sum + b.length, 0)).toBe(turns.length);
   });
 });

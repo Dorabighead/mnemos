@@ -181,6 +181,23 @@ function extractTextFromContent(content: unknown): string {
   return "";
 }
 
+const PURE_FILLER_RE =
+  /^(好的|好|行|可以|可|欧克|ok|okay|嗯|嗯嗯|收到|继续|开始|冲|执行|批准|同意|通过|谢谢|感谢|thanks|thx|yes|yep|yeah|y|sure|got it|done|lgtm)[\s。！!.,，~～]*$/i;
+
+/**
+ * Smart Head/Tail Truncation (Claude Code / Context Engineering best practice):
+ * Preserves the beginning (context/signatures/commands) and end (stack traces/exit codes/fixes),
+ * collapsing only the middle boilerplate.
+ */
+export function headTailTruncate(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const headLen = Math.floor(maxChars * 0.45);
+  const tailLen = Math.floor(maxChars * 0.45);
+  const omitted = text.length - headLen - tailLen;
+  if (omitted <= 20) return text;
+  return `${text.slice(0, headLen)}\n... [omitted ${omitted} chars] ...\n${text.slice(text.length - tailLen)}`;
+}
+
 function stripSystemTags(text: string, tags: string[]): string {
   let out = text;
   for (const rawTag of tags) {
@@ -256,13 +273,16 @@ export function parseAndDenoiseTranscript(
     }
     if (!text) continue;
 
-    // 4. Strip system-injected XML blocks + oversized code dumps
+    // 4. Strip system-injected XML blocks + smart head/tail truncation for oversized code blocks (> 800 chars)
     const stripped = stripSystemTags(text, source.strip_tags)
-      .replace(/```[\s\S]*?```/g, (block) => (block.length > 600 ? "[CODE_BLOCK_OMITTED]" : block))
-      .replace(/\s+/g, " ")
+      .replace(/```[\s\S]*?```/g, (block) => (block.length > 800 ? headTailTruncate(block, 800) : block))
+      .replace(/[ \t]+/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
       .trim();
 
-    if (stripped.length < 12) continue;
+    // Preserve short high-value user corrections (e.g. "别自动推送", "不要用 &&");
+    // only skip empty turns or exact zero-information acknowledgements.
+    if (!stripped || PURE_FILLER_RE.test(stripped)) continue;
 
     // 5. Local secret redaction BEFORE any LLM sees it
     const { cleaned, warnings } = sanitizeText(stripped);
@@ -270,7 +290,7 @@ export function parseAndDenoiseTranscript(
 
     turns.push({
       role,
-      text: cleaned.length > 1000 ? `${cleaned.slice(0, 1000)}...` : cleaned,
+      text: headTailTruncate(cleaned, 2500),
       endOffset: bytePos,
     });
   }
