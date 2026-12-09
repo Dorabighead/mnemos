@@ -15,6 +15,7 @@ import {
   distillMarkdownWithLLM,
   ensureInside,
   findShortestPath,
+  ingestTranscripts,
   listTraceRuns,
   loadConfig,
   promoteDraftToVault,
@@ -350,6 +351,22 @@ export function createApiApp(
     });
     broadcast("graph_updated", { action: "evolve", runId: trace.runId });
     return c.json({ mode: "deterministic", runId: trace.runId, summary });
+  });
+
+  app.post("/api/ingest", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { dryRun?: boolean; maxSessions?: number };
+    const dryRun = Boolean(body.dryRun);
+    const llm = dryRun ? undefined : createLLMClient(config);
+    const summary = await ingestTranscripts(config, db, {
+      llm,
+      dryRun,
+      maxSessions: body.maxSessions,
+      onEvent: (ev) => broadcast("agent_trace", ev),
+    });
+    if (summary.draftIds.length > 0) {
+      broadcast("graph_updated", { action: "ingest", draftIds: summary.draftIds });
+    }
+    return c.json(summary);
   });
 
   app.post("/api/action/keep", async (c) => {

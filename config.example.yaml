@@ -52,3 +52,15 @@ evolution_service:
   evaluator: "builtin"
   # Auto-promote a proposal after it is independently approved across N distinct evolution runs
   auto_promote_after: 3
+
+# Optional read-only incremental local AI transcript scanner (opt-in, never modifies source logs)
+transcripts:
+  enabled: false
+  max_sessions_per_run: 5
+  sources:
+    - type: "antigravity"
+      path: "~/.gemini/antigravity/brain"
+    - type: "claude_code"
+      path: "~/.claude/projects"
+    - type: "codex"
+      path: "~/.codex/sessions"

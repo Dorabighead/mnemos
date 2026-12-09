@@ -111,6 +111,19 @@ export const AIWeaveOutputSchema = z.object({
   relations: z.array(AIWeaveRelationSchema),
 });
 
+export const TranscriptSourceTypeSchema = z.enum(["antigravity", "claude_code", "codex", "jsonl"]);
+
+export const TranscriptSourceSchema = z.object({
+  type: TranscriptSourceTypeSchema,
+  path: z.string().min(1),
+});
+
+export const TranscriptsConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  max_sessions_per_run: z.number().int().min(1).max(50).default(5),
+  sources: z.array(TranscriptSourceSchema).default([]),
+});
+
 export const MnemosConfigSchema = z.object({
   vault: z.object({
     root: z.string(),
@@ -146,6 +159,7 @@ export const MnemosConfigSchema = z.object({
       auto_promote_after: z.number().int().min(2).default(3),
     })
     .default({}),
+  transcripts: TranscriptsConfigSchema.optional(),
 });
 
 export const TraitCategorySchema = z.enum(["chat_style", "taste", "workflow", "taboo"]);
@@ -193,4 +207,7 @@ export type GraphNode = z.infer<typeof GraphNodeSchema>;
 export type GraphPayload = z.infer<typeof GraphPayloadSchema>;
 export type SearchHit = z.infer<typeof SearchHitSchema>;
 export type AIWeaveOutput = z.infer<typeof AIWeaveOutputSchema>;
+export type TranscriptSourceType = z.infer<typeof TranscriptSourceTypeSchema>;
+export type TranscriptSource = z.infer<typeof TranscriptSourceSchema>;
+export type TranscriptsConfig = z.infer<typeof TranscriptsConfigSchema>;
 export type MnemosConfig = z.infer<typeof MnemosConfigSchema>;
