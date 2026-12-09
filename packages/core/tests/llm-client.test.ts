@@ -45,7 +45,10 @@ describe("OpenAICompatibleClient robustness (T17)", () => {
           return new Response("rate limited", { status: 429 });
         }
         return new Response(
-          JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }),
+          JSON.stringify({
+            choices: [{ message: { content: '{"ok":true}' } }],
+            usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
+          }),
           { status: 200 },
         );
       }),
@@ -55,6 +58,12 @@ describe("OpenAICompatibleClient robustness (T17)", () => {
     const res = await client.completeJson([{ role: "user", content: "hi" }], TestSchema);
     expect(res.ok).toBe(true);
     expect(calls).toBe(2);
+    expect(client.getUsageStats()).toEqual({
+      calls: 1,
+      promptTokens: 120,
+      completionTokens: 30,
+      totalTokens: 150,
+    });
   });
 
   it("throws LLMHttpError(401) immediately without retrying", async () => {

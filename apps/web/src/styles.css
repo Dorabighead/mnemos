@@ -1,14 +1,18 @@
 :root {
-  --bg: #0a0a0b;
-  --panel: #111113;
-  --elevated: #18181b;
-  --hover: #1f1f23;
-  --border: #232327;
-  --border-strong: #34343a;
-  --text: #f4f4f5;
-  --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
-  --prose: #d4d4d8;
+  --bg: #0e0e10;
+  --panel: #161618;
+  --elevated: #1e1e21;
+  --hover: #27272a;
+  --border: #2a2a2f;
+  --border-strong: #3f3f46;
+  --text: #fafafa;
+  --text-secondary: #d4d4d8;
+  --text-muted: #a1a1aa;
+  --prose: #e4e4e7;
+  --text-primary: var(--text);
+  --bg-surface: var(--panel);
+  --bg-canvas: var(--bg);
+  --border-subtle: var(--border);
 }
 
 [data-theme="light"] {
@@ -22,6 +26,10 @@
   --text-secondary: #52525b;
   --text-muted: #71717a;
   --prose: #27272a;
+  --text-primary: var(--text);
+  --bg-surface: var(--panel);
+  --bg-canvas: var(--bg);
+  --border-subtle: var(--border);
 }
 
 * {

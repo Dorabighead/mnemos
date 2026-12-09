@@ -4,7 +4,7 @@ import { runDistillerAgent } from "../agents/distiller-agent.js";
 import { runHarvesterAgent } from "../agents/harvester-agent.js";
 import { AgentRuntime, TraceLogger, type TraceEvent } from "../agents/runtime.js";
 import { createAgentTools } from "../agents/tools.js";
-import type { LLMPort } from "../ports/index.js";
+import type { LLMPort, LLMUsageStats } from "../ports/index.js";
 import type { StateDB } from "../storage/db.js";
 import { createDraft } from "../storage/drafts.js";
 import { scanVaultAndDrafts } from "../storage/vault.js";
@@ -42,6 +42,7 @@ export interface IngestSummary {
   runId: string | null;
   dryRun: boolean;
   filesDiscovered: number;
+  filesPending: number;
   filesProcessed: number;
   turnsParsed: number;
   batchesProcessed: number;
@@ -49,16 +50,22 @@ export interface IngestSummary {
   draftIds: string[];
   personalSignals: string[];
   distillationDraftVersion: number | null;
+  tokenUsage: LLMUsageStats;
+  stoppedByBudget: boolean;
+}
+
+function diffUsage(base: LLMUsageStats, cur: LLMUsageStats): LLMUsageStats {
+  return {
+    calls: Math.max(0, cur.calls - base.calls),
+    promptTokens: Math.max(0, cur.promptTokens - base.promptTokens),
+    completionTokens: Math.max(0, cur.completionTokens - base.completionTokens),
+    totalTokens: Math.max(0, cur.totalTokens - base.totalTokens),
+  };
 }
 
 /**
- * Incremental, read-only local AI transcript ingestion with streaming batch cursors:
- * 1. Discovers configured sources via pluggable `IngestorPlugin` (default: declarative JSONL)
- * 2. Reads incremental bytes since `transcript_cursors.byte_offset`
- * 3. Denoises system tags & redacts secrets locally BEFORE any LLM sees it
- * 4. Processes ALL parsed turns in `turns_per_batch` (default 40) batches, advancing byte_offset per batch
- *    so long conversations (>40 turns) are NEVER silently dropped and crashes are resumable
- * 5. Routes technical findings into `.mnemos-drafts/` and personal signals into `DistillerAgent`
+ * Incremental, read-only local AI transcript ingestion with streaming batch cursors,
+ * live progress callbacks, and optional Token/LLM-call budget circuit-breakers.
  */
 export async function ingestTranscripts(
   config: MnemosConfig,
@@ -66,26 +73,66 @@ export async function ingestTranscripts(
   opts?: {
     llm?: LLMPort;
     dryRun?: boolean;
-    maxSessions?: number;
+    maxSessions?: number | null;
     maxCharsPerBatch?: number;
+    maxTokensPerRun?: number;
+    maxLlmCalls?: number;
     plugin?: IngestorPlugin;
     onEvent?: (event: TraceEvent) => void;
+    onProgress?: (message: string) => void;
   },
 ): Promise<IngestSummary> {
   const tCfg = config.transcripts;
   const sources = tCfg?.sources ?? [];
   const dryRun = Boolean(opts?.dryRun);
-  const maxSessions = opts?.maxSessions ?? tCfg?.max_sessions_per_run ?? 5;
+  const rawLimit = opts?.maxSessions !== undefined ? opts.maxSessions : (tCfg?.max_sessions_per_run ?? 5);
+  const maxSessions = rawLimit === null || rawLimit <= 0 ? Number.POSITIVE_INFINITY : rawLimit;
   const batchSize = Math.max(1, tCfg?.turns_per_batch ?? 40);
+  const maxTokens = opts?.maxTokensPerRun ?? tCfg?.max_tokens_per_run ?? 0;
+  const maxCalls = opts?.maxLlmCalls ?? tCfg?.max_llm_calls ?? 0;
   const plugin = opts?.plugin ?? DeclarativeJsonlIngestorPlugin;
 
   const discovered = plugin.discover(sources);
+  const pendingFiles = discovered.filter((file) => {
+    const cursor = db.getTranscriptCursor(file.filePath);
+    const prevOffset = cursor?.byteOffset ?? 0;
+    return !(file.size === prevOffset && Math.floor(file.mtimeMs) <= (cursor?.fileMtimeMs ?? 0));
+  });
+  const targetTotal = Math.min(pendingFiles.length, maxSessions);
+
+  opts?.onProgress?.(
+    `[mnemos ingest] discovered=${discovered.length} pending=${pendingFiles.length} target=${Number.isFinite(targetTotal) ? targetTotal : pendingFiles.length}${dryRun ? " (dry-run)" : ""}`,
+  );
+
   let filesProcessed = 0;
   let turnsParsed = 0;
   let batchesProcessed = 0;
   let redactedSecrets = 0;
+  let stoppedByBudget = false;
   const draftIds: string[] = [];
   const personalSignals: string[] = [];
+
+  const zeroUsage: LLMUsageStats = { calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+  const baseUsage: LLMUsageStats = opts?.llm?.getUsageStats ? opts.llm.getUsageStats() : { ...zeroUsage };
+  let fallbackCalls = 0;
+
+  const getCurrentUsage = (): LLMUsageStats => {
+    if (opts?.llm?.getUsageStats) {
+      return diffUsage(baseUsage, opts.llm.getUsageStats());
+    }
+    return { calls: fallbackCalls, promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+  };
+
+  const isBudgetExceeded = (): string | null => {
+    const u = getCurrentUsage();
+    if (maxTokens > 0 && u.totalTokens >= maxTokens) {
+      return `token budget reached (${u.totalTokens}/${maxTokens})`;
+    }
+    if (maxCalls > 0 && u.calls >= maxCalls) {
+      return `LLM call budget reached (${u.calls}/${maxCalls})`;
+    }
+    return null;
+  };
 
   let trace: TraceLogger | null = null;
   let runtime: AgentRuntime | null = null;
@@ -96,14 +143,24 @@ export async function ingestTranscripts(
     runtime = new AgentRuntime(opts.llm, trace);
   }
 
-  for (const file of discovered) {
+  for (const file of pendingFiles) {
     if (filesProcessed >= maxSessions) break;
-    const cursor = db.getTranscriptCursor(file.filePath);
-    const prevOffset = cursor?.byteOffset ?? 0;
-    if (file.size === prevOffset && file.mtimeMs <= (cursor?.fileMtimeMs ?? 0)) {
-      continue;
+    const budgetMsg = isBudgetExceeded();
+    if (budgetMsg) {
+      stoppedByBudget = true;
+      opts?.onProgress?.(`[mnemos ingest] paused cleanly: ${budgetMsg} (cursor saved)`);
+      trace?.log({
+        agent: "Ingestor",
+        step: batchesProcessed,
+        kind: "gate",
+        thought: `Stopped cleanly by budget guard: ${budgetMsg}`,
+        payload: { tokenUsage: getCurrentUsage() },
+      });
+      break;
     }
 
+    const cursor = db.getTranscriptCursor(file.filePath);
+    const prevOffset = cursor?.byteOffset ?? 0;
     const { chunk, startOffset, nextOffset, bytesRead } = plugin.readIncremental(
       file.filePath,
       prevOffset,
@@ -115,15 +172,41 @@ export async function ingestTranscripts(
     redactedSecrets += redactedCount;
     filesProcessed += 1;
 
-    if (dryRun) continue;
+    const label = `${file.sourceName}:${path.basename(file.filePath)}`;
+    if (dryRun) {
+      opts?.onProgress?.(
+        `[${filesProcessed}/${targetTotal}] ${label} -> ${turns.length} turns, ${redactedCount} redacted`,
+      );
+      continue;
+    }
 
+    let fileCompleted = true;
     if (runtime && turns.length > 0) {
-      const label = `${file.sourceName}:${path.basename(file.filePath)}`;
       const batches = chunkTurnsByBudget(turns, batchSize, opts?.maxCharsPerBatch ?? 24_000);
-      for (const batch of batches) {
-        const { output } = await runHarvesterAgent(runtime, tools, label, batch);
+      for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+        const innerBudget = isBudgetExceeded();
+        if (innerBudget) {
+          stoppedByBudget = true;
+          fileCompleted = false;
+          opts?.onProgress?.(
+            `[${filesProcessed}/${targetTotal}] ${label} paused at batch ${bIdx + 1}/${batches.length}: ${innerBudget}`,
+          );
+          trace?.log({
+            agent: "Ingestor",
+            step: batchesProcessed,
+            kind: "gate",
+            thought: `Stopped cleanly by budget guard: ${innerBudget}`,
+            payload: { file: label, batch: bIdx + 1, totalBatches: batches.length, tokenUsage: getCurrentUsage() },
+          });
+          break;
+        }
+
+        const batch = batches[bIdx]!;
+        const { output, stepsUsed } = await runHarvesterAgent(runtime, tools, label, batch);
+        fallbackCalls += stepsUsed;
         batchesProcessed += 1;
 
+        let batchDrafts = 0;
         for (const prop of output.proposals.slice(0, 3)) {
           try {
             const created = createDraft(config, {
@@ -139,6 +222,7 @@ export async function ingestTranscripts(
               },
             });
             draftIds.push(created.cardId);
+            batchDrafts += 1;
           } catch {
             // A-MAC rejected a low-quality proposal; safely skip
           }
@@ -148,31 +232,58 @@ export async function ingestTranscripts(
           if (!personalSignals.includes(sig)) personalSignals.push(sig);
         }
 
-        // Advance cursor immediately after each completed batch (resumable, zero dropped turns)
         const batchEndOffset = batch[batch.length - 1]?.endOffset ?? nextOffset;
         db.upsertTranscriptCursor(file.filePath, file.sourceName, batchEndOffset, file.mtimeMs);
+        const u = getCurrentUsage();
+        opts?.onProgress?.(
+          `[${filesProcessed}/${targetTotal}] ${label} (batch ${bIdx + 1}/${batches.length}) -> +${batchDrafts} drafts, ${u.totalTokens} tokens`,
+        );
       }
     }
 
-    // Advance past any trailing non-turn/noise lines in the read chunk
-    db.upsertTranscriptCursor(file.filePath, file.sourceName, nextOffset, file.mtimeMs);
+    if (fileCompleted) {
+      db.upsertTranscriptCursor(file.filePath, file.sourceName, nextOffset, file.mtimeMs);
+    }
+    if (stoppedByBudget) break;
   }
 
   if (draftIds.length > 0) {
     scanVaultAndDrafts(config, db);
   }
 
-  // Lane B: Feed harvested personal signals into DistillerAgent (never overwrites an active pending draft)
   let distillationDraftVersion: number | null = null;
-  if (runtime && personalSignals.length > 0 && !db.getDistillationPage(1, 1).pendingDraft) {
+  if (
+    runtime &&
+    !stoppedByBudget &&
+    personalSignals.length > 0 &&
+    !db.getDistillationPage(1, 1).pendingDraft
+  ) {
     const distilled = await runDistillerAgent(db, runtime, tools, personalSignals);
+    fallbackCalls += distilled.stepsUsed;
     distillationDraftVersion = distilled.proposedVersion;
   }
+
+  const finalUsage = getCurrentUsage();
+  trace?.log({
+    agent: "Ingestor",
+    step: batchesProcessed,
+    kind: "final",
+    thought: `Ingest finished: files=${filesProcessed}/${targetTotal}, batches=${batchesProcessed}, drafts=${draftIds.length}, tokens=${finalUsage.totalTokens}${stoppedByBudget ? " (paused by budget)" : ""}`,
+    payload: {
+      filesProcessed,
+      turnsParsed,
+      batchesProcessed,
+      drafts: draftIds.length,
+      tokenUsage: finalUsage,
+      stoppedByBudget,
+    },
+  });
 
   return {
     runId: trace?.runId ?? null,
     dryRun,
     filesDiscovered: discovered.length,
+    filesPending: pendingFiles.length,
     filesProcessed,
     turnsParsed,
     batchesProcessed,
@@ -180,5 +291,7 @@ export async function ingestTranscripts(
     draftIds,
     personalSignals,
     distillationDraftVersion,
+    tokenUsage: finalUsage,
+    stoppedByBudget,
   };
 }

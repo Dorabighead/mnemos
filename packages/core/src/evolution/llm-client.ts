@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { MnemosConfig } from "@mnemos/shared";
-import type { LLMMessage, LLMPort } from "../ports/index.js";
+import type { LLMMessage, LLMPort, LLMUsageStats } from "../ports/index.js";
 
 export class LLMHttpError extends Error {
   constructor(
@@ -66,6 +66,12 @@ export class OpenAICompatibleClient implements LLMPort {
   private readonly apiKey: string;
   private readonly timeoutMs: number;
   private readonly retryBaseMs: number;
+  private usage: LLMUsageStats = {
+    calls: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+  };
 
   constructor(
     config: MnemosConfig["evolution_service"],
@@ -77,6 +83,10 @@ export class OpenAICompatibleClient implements LLMPort {
     this.apiKey = resolveLLMApiKey(config, apiKeyOverride);
     this.timeoutMs = opts?.timeoutMs ?? 60_000;
     this.retryBaseMs = opts?.retryBaseMs ?? 500;
+  }
+
+  public getUsageStats(): LLMUsageStats {
+    return { ...this.usage };
   }
 
   public async completeJson<T>(messages: LLMMessage[], schema: z.ZodType<T>): Promise<T> {
@@ -113,7 +123,21 @@ export class OpenAICompatibleClient implements LLMPort {
       if (res.ok) {
         const payload = (await res.json()) as {
           choices?: Array<{ message?: { content?: string } }>;
+          usage?: {
+            prompt_tokens?: number;
+            completion_tokens?: number;
+            total_tokens?: number;
+          };
         };
+        this.usage.calls += 1;
+        if (payload.usage) {
+          const p = Number(payload.usage.prompt_tokens ?? 0);
+          const c = Number(payload.usage.completion_tokens ?? 0);
+          const t = Number(payload.usage.total_tokens ?? p + c);
+          this.usage.promptTokens += p;
+          this.usage.completionTokens += c;
+          this.usage.totalTokens += t;
+        }
         const rawContent = payload.choices?.[0]?.message?.content ?? "{}";
         return schema.parse(extractJsonObject(rawContent));
       }

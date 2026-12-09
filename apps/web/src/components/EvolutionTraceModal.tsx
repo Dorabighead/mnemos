@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   fetchEvolutionRun,
   fetchEvolutionRuns,
   triggerEvolutionRun,
+  triggerIngestRun,
   type TraceEventItem,
   type TraceRunMeta,
 } from "../api/client.js";
@@ -28,21 +29,27 @@ export function EvolutionTraceModal({ open, onClose, onEvolutionFinished }: Evol
   const [events, setEvents] = useState<TraceEventItem[]>([]);
   const [running, setRunning] = useState(false);
   const [notice, setNotice] = useState<string>("");
+  const [errorMsg, setErrorMsg] = useState<string>("");
 
   async function loadRuns(preferRunId?: string) {
-    const list = await fetchEvolutionRuns();
-    setRuns(list);
-    const targetId = preferRunId ?? selectedRunId ?? list[0]?.runId ?? null;
-    setSelectedRunId(targetId);
-    if (targetId) {
-      setEvents(await fetchEvolutionRun(targetId));
-    } else {
-      setEvents([]);
+    try {
+      const list = await fetchEvolutionRuns();
+      setRuns(list);
+      const targetId = preferRunId ?? selectedRunId ?? list[0]?.runId ?? null;
+      setSelectedRunId(targetId);
+      if (targetId) {
+        setEvents(await fetchEvolutionRun(targetId));
+      } else {
+        setEvents([]);
+      }
+    } catch (err) {
+      setErrorMsg(`拉取轨迹失败：${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
   useEffect(() => {
     if (!open) return;
+    setErrorMsg("");
     void loadRuns();
     const es = new EventSource("/api/events");
     es.addEventListener("agent_trace", (msg) => {
@@ -54,16 +61,45 @@ export function EvolutionTraceModal({ open, onClose, onEvolutionFinished }: Evol
         // Ignore malformed SSE payload
       }
     });
+    es.addEventListener("trace_updated", (msg) => {
+      try {
+        const data = JSON.parse((msg as MessageEvent<string>).data) as { runId?: string };
+        void loadRuns(data.runId);
+      } catch {
+        void loadRuns();
+      }
+    });
     return () => es.close();
   }, [open]);
 
+  const runStats = useMemo(() => {
+    let totalMs = 0;
+    let totalTokens = 0;
+    for (const ev of events) {
+      if (typeof ev.durationMs === "number") totalMs += ev.durationMs;
+      if (ev.payload && typeof ev.payload === "object" && "tokenUsage" in ev.payload) {
+        const tu = (ev.payload as { tokenUsage?: { totalTokens?: number } }).tokenUsage;
+        if (typeof tu?.totalTokens === "number" && tu.totalTokens > totalTokens) {
+          totalTokens = tu.totalTokens;
+        }
+      }
+    }
+    return { steps: events.length, totalMs, totalTokens };
+  }, [events]);
+
   async function handleSelectRun(runId: string) {
     setSelectedRunId(runId);
-    setEvents(await fetchEvolutionRun(runId));
+    setErrorMsg("");
+    try {
+      setEvents(await fetchEvolutionRun(runId));
+    } catch (err) {
+      setErrorMsg(`加载轨迹详情失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   async function handleRunNow() {
     setRunning(true);
+    setErrorMsg("");
     setNotice("正在调度多智能体自进化...");
     try {
       const res = await triggerEvolutionRun();
@@ -72,7 +108,29 @@ export function EvolutionTraceModal({ open, onClose, onEvolutionFinished }: Evol
       await loadRuns(runId);
       onEvolutionFinished?.();
     } catch (err) {
-      setNotice(`运行失败：${String(err)}`);
+      setErrorMsg(`运行进化失败：${err instanceof Error ? err.message : String(err)}`);
+      setNotice("");
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function handleIngestNow() {
+    setRunning(true);
+    setErrorMsg("");
+    setNotice("正在增量扫描本地 AI 对话记录...");
+    try {
+      const res = await triggerIngestRun();
+      const tokText = res.tokenUsage?.totalTokens ? ` · ${res.tokenUsage.totalTokens} tokens` : "";
+      const pausedText = res.stoppedByBudget ? "（触发预算熔断，已保存断点）" : "";
+      setNotice(
+        `扫描完成：${res.filesProcessed} 文件 · ${res.batchesProcessed} 批 · +${res.draftIds.length} 草稿${tokText}${pausedText}`,
+      );
+      await loadRuns(res.runId ?? undefined);
+      onEvolutionFinished?.();
+    } catch (err) {
+      setErrorMsg(`对话扫描失败：${err instanceof Error ? err.message : String(err)}`);
+      setNotice("");
     } finally {
       setRunning(false);
     }
@@ -86,7 +144,7 @@ export function EvolutionTraceModal({ open, onClose, onEvolutionFinished }: Evol
         position: "fixed",
         inset: 0,
         zIndex: 60,
-        background: "rgba(0,0,0,0.45)",
+        background: "rgba(0,0,0,0.55)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -96,8 +154,8 @@ export function EvolutionTraceModal({ open, onClose, onEvolutionFinished }: Evol
     >
       <div
         style={{
-          width: "min(960px, 94vw)",
-          height: "min(680px, 86vh)",
+          width: "min(980px, 94vw)",
+          height: "min(700px, 86vh)",
           background: "var(--bg-surface)",
           color: "var(--text-primary)",
           border: "1px solid var(--border-subtle)",
@@ -115,21 +173,46 @@ export function EvolutionTraceModal({ open, onClose, onEvolutionFinished }: Evol
             justifyContent: "space-between",
             padding: "12px 16px",
             borderBottom: "1px solid var(--border-subtle)",
+            gap: 12,
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
             <strong>多智能体自进化轨迹</strong>
+            {events.length > 0 && (
+              <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                {runStats.steps} 步
+                {runStats.totalMs > 0 ? ` · ${(runStats.totalMs / 1000).toFixed(1)}s` : ""}
+                {runStats.totalTokens > 0 ? ` · ${runStats.totalTokens} tokens` : ""}
+              </span>
+            )}
             {notice && <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>{notice}</span>}
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+            <button className="btn-subtle" disabled={running} onClick={() => void handleIngestNow()}>
+              {running ? "执行中..." : "扫描对话"}
+            </button>
             <button className="btn-subtle" disabled={running} onClick={() => void handleRunNow()}>
-              {running ? "进化中..." : "立即运行进化"}
+              {running ? "执行中..." : "立即运行进化"}
             </button>
             <button className="btn-subtle" onClick={onClose}>
               关闭
             </button>
           </div>
         </div>
+
+        {errorMsg && (
+          <div
+            style={{
+              padding: "8px 16px",
+              fontSize: 12,
+              color: "#f87171",
+              borderBottom: "1px solid var(--border-subtle)",
+              background: "var(--bg-canvas)",
+            }}
+          >
+            {errorMsg}
+          </div>
+        )}
 
         <div style={{ flex: 1, display: "grid", gridTemplateColumns: "240px 1fr", minHeight: 0 }}>
           <div
@@ -144,7 +227,7 @@ export function EvolutionTraceModal({ open, onClose, onEvolutionFinished }: Evol
           >
             {runs.length === 0 ? (
               <div style={{ fontSize: 12, color: "var(--text-secondary)", padding: 8 }}>
-                暂无运行记录。点击右上角「立即运行进化」开始第一次自进化。
+                暂无运行记录。点击右上角「扫描对话」或「立即运行进化」开始，外部 CLI 运行也会自动同步到此。
               </div>
             ) : (
               runs.map((r) => (
@@ -183,18 +266,19 @@ export function EvolutionTraceModal({ open, onClose, onEvolutionFinished }: Evol
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <strong style={{ fontFamily: "monospace" }}>{ev.agent}</strong>
+                      <strong style={{ fontFamily: "monospace", color: "var(--text-primary)" }}>{ev.agent}</strong>
                       <span
                         style={{
                           padding: "1px 6px",
                           borderRadius: 4,
                           border: "1px solid var(--border-subtle)",
                           fontSize: 11,
+                          color: "var(--text-secondary)",
                         }}
                       >
                         {KIND_LABELS[ev.kind]}
                       </span>
-                      {ev.toolName && <code style={{ fontSize: 11 }}>{ev.toolName}</code>}
+                      {ev.toolName && <code style={{ fontSize: 11, color: "var(--text-secondary)" }}>{ev.toolName}</code>}
                     </div>
                     <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>
                       Step {ev.step}
@@ -211,6 +295,7 @@ export function EvolutionTraceModal({ open, onClose, onEvolutionFinished }: Evol
                         padding: 8,
                         borderRadius: 4,
                         background: "var(--bg-canvas)",
+                        color: "var(--text-secondary)",
                         overflowX: "auto",
                         fontSize: 11,
                         maxHeight: 160,

@@ -25,6 +25,7 @@ import {
   runEvolutionOnce,
   runMultiAgentEvolution,
   scanVaultAndDrafts,
+  startTraceWatcher,
   startVaultWatcher,
   weaveSemanticEdges,
 } from "@mnemos/core";
@@ -102,6 +103,9 @@ export function createApiApp(
   if (opts?.enableWatcher) {
     startVaultWatcher(config, db, (stats) => {
       broadcast("graph_updated", stats);
+    });
+    startTraceWatcher(config.state_dir, (runId) => {
+      broadcast("trace_updated", { runId });
     });
   }
 

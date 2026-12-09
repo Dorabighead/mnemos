@@ -132,9 +132,14 @@ export async function runCli(argv: string[], deps?: CliDeps): Promise<unknown> {
     }
     const dryRun = rest.includes("--dry-run");
     const limitIdx = rest.indexOf("--limit");
-    const maxSessions = limitIdx >= 0 ? Number(rest[limitIdx + 1] ?? "5") : undefined;
+    const maxSessions = limitIdx >= 0 ? Number(rest[limitIdx + 1] ?? "0") : undefined;
     const llm = dryRun ? undefined : createLLMClient(config);
-    return await ingestTranscripts(config, db, { llm, dryRun, maxSessions });
+    return await ingestTranscripts(config, db, {
+      llm,
+      dryRun,
+      maxSessions,
+      onProgress: (msg) => console.error(msg),
+    });
   }
   if (cmd === "evolve") {
     const llm = createLLMClient(config);
