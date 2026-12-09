@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import type { z } from "zod";
 import type { MnemosConfig } from "@mnemos/shared";
 import type { LLMMessage, LLMPort } from "../ports/index.js";
-import { OpenAICompatibleClient } from "./llm-client.js";
+import { OpenAICompatibleClient, resolveLLMApiKey } from "./llm-client.js";
 
 /** Headless CLI executor (`claude -p` or `codex`) implementing LLMPort for users without API keys. */
 export class CliAgentClient implements LLMPort {
@@ -43,6 +43,6 @@ export function createLLMClient(config: MnemosConfig): LLMPort | undefined {
   if (config.evolution_service.executor === "cli_agent") {
     return new CliAgentClient();
   }
-  const hasKey = Boolean(process.env[config.evolution_service.api_key_env]);
-  return hasKey ? new OpenAICompatibleClient(config.evolution_service) : undefined;
+  const resolvedKey = resolveLLMApiKey(config.evolution_service);
+  return resolvedKey ? new OpenAICompatibleClient(config.evolution_service, resolvedKey) : undefined;
 }

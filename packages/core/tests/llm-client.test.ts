@@ -1,7 +1,18 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { MnemosConfig } from "@mnemos/shared";
-import { LLMHttpError, OpenAICompatibleClient, extractJsonObject } from "../src/evolution/llm-client.js";
+import { loadConfig } from "../src/config/index.js";
+import { createLLMClient } from "../src/evolution/cli-agent-client.js";
+import {
+  LLMHttpError,
+  OpenAICompatibleClient,
+  extractJsonObject,
+  isLocalBaseUrl,
+  resolveLLMApiKey,
+} from "../src/evolution/llm-client.js";
 
 const baseCfg: MnemosConfig["evolution_service"] = {
   executor: "api",
@@ -102,5 +113,110 @@ describe("OpenAICompatibleClient robustness (T17)", () => {
 
     const client = new OpenAICompatibleClient(baseCfg, "test-key", { timeoutMs: 30, retryBaseMs: 5 });
     await expect(client.completeJson([{ role: "user", content: "hi" }], TestSchema)).rejects.toThrow();
+  });
+
+  it("loads sibling .env without overwriting system env, applies base_url/model env overrides, supports config api_key, and allows keyless local Ollama", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mnemos-cfg-env-"));
+    const cfgPath = path.join(dir, "config.yaml");
+    fs.writeFileSync(
+      cfgPath,
+      [
+        "vault:",
+        `  root: "${path.join(dir, "vault").replace(/\\/g, "/")}"`,
+        `drafts_dir: "${path.join(dir, "drafts").replace(/\\/g, "/")}"`,
+        `state_dir: "${path.join(dir, "state").replace(/\\/g, "/")}"`,
+        "evolution_service:",
+        '  base_url: "https://api.deepseek.com/v1"',
+        '  model: "deepseek-chat"',
+        '  api_key: "sk-from-yaml"',
+        '  api_key_env: "MNEMOS_TEST_KEY_ENV"',
+      ].join("\n"),
+      "utf-8",
+    );
+    fs.writeFileSync(
+      path.join(dir, ".env"),
+      [
+        "# comment line",
+        'MNEMOS_TEST_KEY_ENV="sk-from-dotenv"',
+        "MNEMOS_LLM_BASE_URL=https://gateway.corp.local/v1",
+        "MNEMOS_LLM_MODEL=deepseek-reasoner",
+        "MNEMOS_EXISTING_SYS=from-dotenv",
+      ].join("\n"),
+      "utf-8",
+    );
+
+    const prevKey = process.env.MNEMOS_TEST_KEY_ENV;
+    const prevBase = process.env.MNEMOS_LLM_BASE_URL;
+    const prevModel = process.env.MNEMOS_LLM_MODEL;
+    const prevSys = process.env.MNEMOS_EXISTING_SYS;
+
+    try {
+      delete process.env.MNEMOS_TEST_KEY_ENV;
+      delete process.env.MNEMOS_LLM_BASE_URL;
+      delete process.env.MNEMOS_LLM_MODEL;
+      process.env.MNEMOS_EXISTING_SYS = "from-system";
+
+      const loaded = loadConfig(cfgPath);
+      expect(process.env.MNEMOS_EXISTING_SYS).toBe("from-system");
+      expect(loaded.evolution_service.base_url).toBe("https://gateway.corp.local/v1");
+      expect(loaded.evolution_service.model).toBe("deepseek-reasoner");
+      // Env (.env) takes precedence over config.yaml api_key
+      expect(resolveLLMApiKey(loaded.evolution_service)).toBe("sk-from-dotenv");
+
+      // Without env var, falls back to config.yaml api_key
+      delete process.env.MNEMOS_TEST_KEY_ENV;
+      expect(resolveLLMApiKey(loaded.evolution_service)).toBe("sk-from-yaml");
+      expect(createLLMClient(loaded)).toBeDefined();
+
+      // Local Ollama loopback needs no API key
+      const localCfg: MnemosConfig = {
+        ...loaded,
+        evolution_service: {
+          ...loaded.evolution_service,
+          base_url: "http://127.0.0.1:11434/v1",
+          api_key: undefined,
+        },
+      };
+      expect(isLocalBaseUrl(localCfg.evolution_service.base_url)).toBe(true);
+      expect(resolveLLMApiKey(localCfg.evolution_service)).toBe("ollama");
+      const localClient = createLLMClient(localCfg);
+      expect(localClient).toBeDefined();
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          new Response(
+            JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }),
+            { status: 200 },
+          ),
+        ),
+      );
+      const localRes = await localClient!.completeJson([{ role: "user", content: "ping" }], TestSchema);
+      expect(localRes.ok).toBe(true);
+
+      // Remote endpoint without any key still returns undefined / throws 401
+      const remoteNoKeyCfg: MnemosConfig = {
+        ...loaded,
+        evolution_service: {
+          ...loaded.evolution_service,
+          base_url: "https://api.deepseek.com/v1",
+          api_key: undefined,
+        },
+      };
+      expect(createLLMClient(remoteNoKeyCfg)).toBeUndefined();
+      const rawClient = new OpenAICompatibleClient(remoteNoKeyCfg.evolution_service);
+      await expect(rawClient.completeJson([{ role: "user", content: "hi" }], TestSchema)).rejects.toThrow(
+        LLMHttpError,
+      );
+    } finally {
+      if (prevKey === undefined) delete process.env.MNEMOS_TEST_KEY_ENV;
+      else process.env.MNEMOS_TEST_KEY_ENV = prevKey;
+      if (prevBase === undefined) delete process.env.MNEMOS_LLM_BASE_URL;
+      else process.env.MNEMOS_LLM_BASE_URL = prevBase;
+      if (prevModel === undefined) delete process.env.MNEMOS_LLM_MODEL;
+      else process.env.MNEMOS_LLM_MODEL = prevModel;
+      if (prevSys === undefined) delete process.env.MNEMOS_EXISTING_SYS;
+      else process.env.MNEMOS_EXISTING_SYS = prevSys;
+    }
   });
 });

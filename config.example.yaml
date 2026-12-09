@@ -38,13 +38,16 @@ graph:
   max_semantic_edges_per_node: 3
   max_nodes: 2000
 
-# Background LangGraph reflection & MemRSI cross-session regression evaluation service
+# Background Multi-Agent ReAct evolution & MemRSI regression evaluation service
 evolution_service:
   # "api" (default, OpenAI-compatible or local Ollama) | "cli_agent" (auto-detects claude -p / codex)
   executor: "api"
-  base_url: "https://api.deepseek.com/v1"
-  model: "deepseek-chat"
+  base_url: "https://api.deepseek.com/v1"   # Overridable via MNEMOS_LLM_BASE_URL; local Ollama (127.0.0.1/localhost) needs no API key
+  model: "deepseek-chat"                    # Overridable via MNEMOS_LLM_MODEL
+  # Environment variable NAME holding your key (NOT the raw key itself!). Also auto-loaded from sibling .env
   api_key_env: "MNEMOS_LLM_API_KEY"
+  # Optional local-only fallback key (config.yaml is gitignored). Precedence: System Env > .env > config.yaml api_key
+  # api_key: "sk-..."
   # "builtin" (default) | "agentscope" (optional EvaluatorPort plugin)
   evaluator: "builtin"
   # Auto-promote a proposal after it is independently approved across N distinct evolution runs
