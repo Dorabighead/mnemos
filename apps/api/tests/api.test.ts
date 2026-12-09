@@ -121,4 +121,25 @@ describe("@mnemos/api routes", () => {
     const evolveJson = (await evolveRes.json()) as { mode: string };
     expect(["deterministic", "multi_agent"]).toContain(evolveJson.mode);
   });
+
+  it("hosts built web static assets when webDistDir is provided and blocks path traversal", async () => {
+    const { config, db } = setupApi();
+    const webDist = fs.mkdtempSync(path.join(os.tmpdir(), "mnemos-webdist-"));
+    fs.mkdirSync(path.join(webDist, "assets"), { recursive: true });
+    fs.writeFileSync(path.join(webDist, "index.html"), "<!doctype html><html><body>MNEMOS_UI</body></html>", "utf-8");
+    fs.writeFileSync(path.join(webDist, "assets", "app.js"), "console.log('mnemos');", "utf-8");
+
+    const appWithUi = createApiApp(config, db, { enableWatcher: false, webDistDir: webDist });
+    const home = await appWithUi.request("/");
+    expect(home.status).toBe(200);
+    expect(await home.text()).toContain("MNEMOS_UI");
+
+    const asset = await appWithUi.request("/assets/app.js");
+    expect(asset.status).toBe(200);
+    expect(asset.headers.get("content-type")).toContain("text/javascript");
+
+    const traversal = await appWithUi.request("/..%2F..%2Fpackage.json");
+    expect([200, 403]).toContain(traversal.status);
+    expect(await traversal.text()).not.toContain("mnemos-monorepo");
+  });
 });

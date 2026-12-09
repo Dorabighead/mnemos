@@ -168,15 +168,25 @@ pnpm dev
 
 ### Step 3：挂载 MCP 服务到你的 AI 客户端
 
-在 **Claude Code / Cursor / Antigravity / Windsurf** 的 MCP 配置文件中添加以下**单进程配置**（默认走 `stdio`，不开放网络端口；如需严格只读，加 `"--readonly"` 参数即可）：
+在 **Claude Code / Cursor / Antigravity / Windsurf** 的 MCP 配置文件中添加以下**单进程配置**（默认走 `stdio`，不开放网络端口；如需严格只读，追加 `"--readonly"` 参数即可）。
+
+**推荐（Windows / 跨平台最稳方式，先执行 `pnpm build` 编译出 `dist/`）**：
 
 ```json
 {
   "mcpServers": {
-    "mnemos": { "command": "mnemos", "args": ["serve"] }
+    "mnemos": {
+      "command": "node",
+      "args": ["--experimental-sqlite", "D:/Project/mnemos/apps/cli/dist/index.js", "serve"],
+      "env": {
+        "MNEMOS_CONFIG": "D:/Project/mnemos/config.yaml"
+      }
+    }
   }
 }
 ```
+
+如果已将 `@mnemos/cli` 全局 link 到 `PATH` 且本机 Node >= 22.13，也可简写为 `{ "command": "mnemos", "args": ["serve"] }`。
 
 ### Step 4：挂载前置 Skill 与抗压缩规则
 

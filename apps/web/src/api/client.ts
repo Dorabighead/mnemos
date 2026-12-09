@@ -39,12 +39,28 @@ export async function keepDraft(cardId: string): Promise<{ promotedId: string }>
   return (await res.json()) as { promotedId: string };
 }
 
+async function assertOk(res: Response, action: string): Promise<void> {
+  if (res.ok) return;
+  let detail = `${res.status}`;
+  try {
+    const text = await res.text();
+    if (text) {
+      const parsed = JSON.parse(text) as { error?: string };
+      detail = parsed.error ? `${res.status} ${parsed.error}` : `${res.status} ${text.slice(0, 120)}`;
+    }
+  } catch {
+    // keep status code
+  }
+  throw new Error(`${action} failed: ${detail}`);
+}
+
 export async function discardDraftApi(cardId: string): Promise<void> {
-  await fetch("/api/action/discard", {
+  const res = await fetch("/api/action/discard", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ cardId }),
   });
+  await assertOk(res, "Discard draft");
 }
 
 export async function fetchShortestPath(from: string, to: string): Promise<string[]> {
@@ -57,11 +73,12 @@ export async function fetchShortestPath(from: string, to: string): Promise<strin
 }
 
 export async function rateCard(cardId: string, reward: number): Promise<void> {
-  await fetch("/api/action/rate", {
+  const res = await fetch("/api/action/rate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ cardId, reward }),
   });
+  await assertOk(res, "Rate card");
 }
 
 export async function fetchDistillations(page = 1, pageSize = 1): Promise<DistillationPage> {
@@ -94,11 +111,12 @@ export async function acceptDistillation(
 }
 
 export async function discardDistillation(version: number): Promise<void> {
-  await fetch(`/api/profile/distillations/${version}/discard`, {
+  const res = await fetch(`/api/profile/distillations/${version}/discard`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: "{}",
   });
+  await assertOk(res, "Discard distillation");
 }
 
 export async function fetchPersonalTraits(): Promise<PersonalTrait[]> {
@@ -119,18 +137,20 @@ export async function addPersonalTrait(category: TraitCategory, content: string)
 }
 
 export async function reinforcePersonalTrait(traitId: string): Promise<void> {
-  await fetch(`/api/profile/traits/${encodeURIComponent(traitId)}/reinforce`, {
+  const res = await fetch(`/api/profile/traits/${encodeURIComponent(traitId)}/reinforce`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: "{}",
   });
+  await assertOk(res, "Reinforce trait");
 }
 
 export async function deletePersonalTrait(traitId: string): Promise<void> {
-  await fetch(`/api/profile/traits/${encodeURIComponent(traitId)}`, {
+  const res = await fetch(`/api/profile/traits/${encodeURIComponent(traitId)}`, {
     method: "DELETE",
     headers: { "Content-Type": "application/json" },
   });
+  await assertOk(res, "Delete trait");
 }
 
 export async function sendEdgeFeedback(
@@ -139,11 +159,12 @@ export async function sendEdgeFeedback(
   edgeType: string,
   delta: number,
 ): Promise<void> {
-  await fetch("/api/action/edge-feedback", {
+  const res = await fetch("/api/action/edge-feedback", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ source, target, edgeType, delta }),
   });
+  await assertOk(res, "Edge feedback");
 }
 
 export interface TraceRunMeta {
