@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { MnemosConfig } from "@mnemos/shared";
 import { runCli } from "../src/index.js";
+import { createIngestTui, formatDuration, formatProgressBar } from "../src/tui.js";
 
 function createCliTestConfig() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mnemos-cli-test-"));
@@ -80,5 +81,57 @@ describe("@mnemos/cli dispatch & offline graph export (T05)", () => {
       gatePassed: boolean;
     };
     expect(evolveRes.gatePassed).toBe(true);
+  });
+
+  it("renders ASCII banner, scrolling draft/signal details, in-place progress bar, and summary in TTY mode (Issue #15)", () => {
+    const { config } = createCliTestConfig();
+    expect(formatDuration(102_000)).toBe("01:42");
+    const bar = formatProgressBar({
+      completed: 26,
+      total: 140,
+      elapsedMs: 102_000,
+      totalTokens: 80_127,
+      draftsTotal: 4,
+    });
+    expect(bar).toContain("18.6%");
+    expect(bar).toContain("(26/140)");
+    expect(bar).toContain("80,127 tokens");
+    expect(bar).toContain("草稿 +4");
+
+    let out = "";
+    const fakeStream = {
+      isTTY: true,
+      write: (chunk: string) => {
+        out += chunk;
+      },
+    };
+    const tui = createIngestTui(config, fakeStream);
+    tui.onEvent({ kind: "start", discovered: 10, pending: 4, target: 4, dryRun: false });
+    tui.onEvent({ kind: "batch_start", fileIndex: 1, totalFiles: 4, label: "antigravity:transcript.jsonl", batchIndex: 1, totalBatches: 2 });
+    tui.onEvent({ kind: "draft", cardId: "draft-pit-8a3f1c", cardType: "pitfall", title: "Windows .cmd 需加 shell" });
+    tui.onEvent({ kind: "signal", text: "希望界面有明确进度条与产出明细" });
+    tui.onEvent({ kind: "batch_done", fileIndex: 1, totalFiles: 4, label: "antigravity:transcript.jsonl", batchIndex: 1, totalBatches: 2, draftsTotal: 1, signalsTotal: 1, totalTokens: 1200 });
+    tui.renderSummary({
+      runId: "run-1",
+      dryRun: false,
+      filesDiscovered: 10,
+      filesPending: 4,
+      filesProcessed: 4,
+      turnsParsed: 12,
+      batchesProcessed: 2,
+      redactedSecrets: 0,
+      draftIds: ["draft-pit-8a3f1c"],
+      personalSignals: ["希望界面有明确进度条与产出明细"],
+      distillationDraftVersion: null,
+      tokenUsage: { calls: 2, promptTokens: 900, completionTokens: 300, totalTokens: 1200 },
+      stoppedByBudget: false,
+    });
+
+    expect(out).toContain("Local-first AI Memory & Knowledge Hub");
+    expect(out).toContain("draft-pit-8a3f1c");
+    expect(out).toContain("Windows .cmd 需加 shell");
+    expect(out).toContain("希望界面有明确进度条与产出明细");
+    expect(out).toContain("扫描完成");
+    expect(out).toContain("mnemos drafts");
   });
 });

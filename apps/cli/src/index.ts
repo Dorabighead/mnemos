@@ -25,6 +25,7 @@ import {
 } from "@mnemos/core";
 import { startApiServer } from "@mnemos/api";
 import { startMcpServer } from "@mnemos/mcp";
+import { createIngestTui } from "./tui.js";
 
 export interface CliDeps {
   loadConfig?: () => MnemosConfig;
@@ -48,7 +49,7 @@ export async function runCli(argv: string[], deps?: CliDeps): Promise<unknown> {
       "  serve [--readonly]                                  启动单进程 stdio MCP 服务",
       "  ui                                                  启动本地 API 与知识图谱工作台入口",
       "  graph --export <file>                               导出单文件离线脱敏知识图谱 HTML",
-      "  ingest [--dry-run] [--limit 5] [--discover <dir>]   只读增量扫描对话记录 / AI 自动推导数据源配置",
+      "  ingest [--dry-run] [--limit 0] [--discover <dir>] [--json]  只读增量扫描对话记录 / AI 自动推导配置",
       "  evolve [--once] [--daemon] [--interval 60] [--auto-promote]  执行或定时守护多智能体自进化",
       "  export --public --out <dir>                         脱敏导出公开知识库与图谱 JSON",
     ].join("\n");
@@ -131,9 +132,24 @@ export async function runCli(argv: string[], deps?: CliDeps): Promise<unknown> {
       return await inferTranscriptSourceConfig(targetDir, llm);
     }
     const dryRun = rest.includes("--dry-run");
+    const wantJson = rest.includes("--json");
     const limitIdx = rest.indexOf("--limit");
     const maxSessions = limitIdx >= 0 ? Number(rest[limitIdx + 1] ?? "0") : undefined;
     const llm = dryRun ? undefined : createLLMClient(config);
+    const useTui = Boolean(process.stdout.isTTY) && !wantJson && !deps?.loadConfig;
+
+    if (useTui) {
+      const tui = createIngestTui(config);
+      const summary = await ingestTranscripts(config, db, {
+        llm,
+        dryRun,
+        maxSessions,
+        onProgressEvent: (ev) => tui.onEvent(ev),
+      });
+      tui.renderSummary(summary);
+      return { _rendered: true };
+    }
+
     return await ingestTranscripts(config, db, {
       llm,
       dryRun,
@@ -168,6 +184,9 @@ export async function runCli(argv: string[], deps?: CliDeps): Promise<unknown> {
 async function main(): Promise<void> {
   try {
     const result = await runCli(process.argv.slice(2));
+    if (result && typeof result === "object" && "_rendered" in result) {
+      return;
+    }
     if (result && typeof result === "object" && "help" in result) {
       console.log((result as { help: string }).help);
     } else if (result !== undefined) {
