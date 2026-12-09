@@ -1,19 +1,42 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { TranscriptSource, TranscriptSourceType } from "@mnemos/shared";
+import { TranscriptSourceSchema, type TranscriptSource } from "@mnemos/shared";
+import type { LLMPort } from "../ports/index.js";
 import { sanitizeText } from "../storage/drafts.js";
 
 export interface TranscriptTurn {
   role: "user" | "assistant";
   text: string;
+  /** Exact byte offset in the source file immediately after this JSONL line. */
+  endOffset: number;
 }
 
 export interface DiscoveredTranscriptFile {
   filePath: string;
-  sourceType: TranscriptSourceType;
+  source: TranscriptSource;
+  sourceName: string;
   size: number;
   mtimeMs: number;
+}
+
+/**
+ * Self-contained plugin contract (kept in core/src/ingestion/ for now;
+ * cleanly extractable as a standalone `@mnemos/ingestor` npm package later).
+ */
+export interface IngestorPlugin {
+  name: string;
+  discover(sources: TranscriptSource[]): DiscoveredTranscriptFile[];
+  readIncremental(
+    filePath: string,
+    previousOffset: number,
+    maxBytes?: number,
+  ): { chunk: string; startOffset: number; nextOffset: number; bytesRead: number };
+  parse(
+    chunk: string,
+    startOffset: number,
+    source: TranscriptSource,
+  ): { turns: TranscriptTurn[]; redactedCount: number };
 }
 
 export function expandHomePath(rawPath: string): string {
@@ -22,6 +45,14 @@ export function expandHomePath(rawPath: string): string {
     return path.join(os.homedir(), rawPath.slice(2));
   }
   return path.resolve(rawPath);
+}
+
+function matchFilePattern(filePath: string, pattern: string): boolean {
+  const base = path.basename(filePath).toLowerCase();
+  const pat = pattern.trim().toLowerCase();
+  if (!pat || pat === "*" || pat === "*.jsonl") return base.endsWith(".jsonl");
+  const escaped = pat.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+  return new RegExp(`^${escaped}$`, "i").test(base);
 }
 
 function walkFiles(dir: string, matcher: (fp: string) => boolean, out: string[], depth = 0): void {
@@ -42,27 +73,23 @@ function walkFiles(dir: string, matcher: (fp: string) => boolean, out: string[],
   }
 }
 
-/** Read-only discovery of transcript JSONL files across configured client sources. */
+/** Read-only discovery of transcript files using declarative `file_pattern` per source. */
 export function discoverTranscriptFiles(sources: TranscriptSource[]): DiscoveredTranscriptFile[] {
   const discovered: DiscoveredTranscriptFile[] = [];
   const seen = new Set<string>();
 
-  for (const src of sources) {
+  for (const rawSrc of sources) {
+    const src = TranscriptSourceSchema.parse(rawSrc);
+    const sourceName = src.name ?? src.type ?? path.basename(src.path);
     const resolved = expandHomePath(src.path);
     if (!fs.existsSync(resolved)) continue;
+
     const files: string[] = [];
     const stat = fs.statSync(resolved);
     if (stat.isFile()) {
       files.push(resolved);
     } else if (stat.isDirectory()) {
-      const matcher = (fp: string): boolean => {
-        const lower = fp.replace(/\\/g, "/").toLowerCase();
-        if (src.type === "antigravity") {
-          return lower.endsWith("/transcript.jsonl");
-        }
-        return lower.endsWith(".jsonl");
-      };
-      walkFiles(resolved, matcher, files);
+      walkFiles(resolved, (fp) => matchFilePattern(fp, src.file_pattern), files);
     }
 
     for (const fp of files) {
@@ -74,7 +101,8 @@ export function discoverTranscriptFiles(sources: TranscriptSource[]): Discovered
         if (fstat.size > 0) {
           discovered.push({
             filePath: norm,
-            sourceType: src.type,
+            source: src,
+            sourceName,
             size: fstat.size,
             mtimeMs: fstat.mtimeMs,
           });
@@ -88,23 +116,22 @@ export function discoverTranscriptFiles(sources: TranscriptSource[]): Discovered
   return discovered.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
-/** Read strictly the incremental bytes from [byteOffset, fileSize) without mutating the source file. */
+/** Read strictly the incremental bytes from [startOffset, nextOffset) without mutating the source file. */
 export function readIncrementalChunk(
   filePath: string,
   previousOffset: number,
   maxBytes = 256 * 1024,
-): { chunk: string; nextOffset: number; bytesRead: number } {
+): { chunk: string; startOffset: number; nextOffset: number; bytesRead: number } {
   const stat = fs.statSync(filePath);
   const startOffset = stat.size < previousOffset ? 0 : previousOffset;
   if (startOffset >= stat.size) {
-    return { chunk: "", nextOffset: stat.size, bytesRead: 0 };
+    return { chunk: "", startOffset: stat.size, nextOffset: stat.size, bytesRead: 0 };
   }
   const toRead = Math.min(stat.size - startOffset, maxBytes);
   const buf = Buffer.alloc(toRead);
   const fd = fs.openSync(filePath, "r");
   try {
     const bytesRead = fs.readSync(fd, buf, 0, toRead, startOffset);
-    // Align to last newline if we hit maxBytes mid-line
     let sliceEnd = bytesRead;
     if (startOffset + bytesRead < stat.size) {
       const lastNl = buf.lastIndexOf(0x0a, bytesRead - 1);
@@ -112,12 +139,22 @@ export function readIncrementalChunk(
     }
     return {
       chunk: buf.subarray(0, sliceEnd).toString("utf-8"),
+      startOffset,
       nextOffset: startOffset + sliceEnd,
       bytesRead: sliceEnd,
     };
   } finally {
     fs.closeSync(fd);
   }
+}
+
+function getByPath(obj: Record<string, unknown>, dottedPath: string): unknown {
+  let cur: unknown = obj;
+  for (const seg of dottedPath.split(".")) {
+    if (!cur || typeof cur !== "object") return undefined;
+    cur = (cur as Record<string, unknown>)[seg];
+  }
+  return cur;
 }
 
 function extractTextFromContent(content: unknown): string {
@@ -129,7 +166,6 @@ function extractTextFromContent(content: unknown): string {
         parts.push(item);
       } else if (item && typeof item === "object") {
         const obj = item as Record<string, unknown>;
-        // Skip raw tool_use / tool_result noise blocks
         if (obj.type === "tool_result" || obj.type === "tool_use" || obj.type === "image") continue;
         if (typeof obj.text === "string") parts.push(obj.text);
         else if (typeof obj.content === "string") parts.push(obj.content);
@@ -145,28 +181,40 @@ function extractTextFromContent(content: unknown): string {
   return "";
 }
 
-function normalizeRole(raw: unknown): "user" | "assistant" | null {
-  if (typeof raw !== "string") return null;
-  const low = raw.toLowerCase();
-  if (low === "user" || low === "human") return "user";
-  if (low === "assistant" || low === "model" || low === "ai") return "assistant";
-  return null;
+function stripSystemTags(text: string, tags: string[]): string {
+  let out = text;
+  for (const rawTag of tags) {
+    const tag = rawTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, "gi");
+    out = out.replace(re, " ");
+  }
+  return out;
 }
 
 /**
- * Parse raw JSONL lines according to client format, strip verbose tool output,
- * truncate oversized code dumps, and run local secret redaction BEFORE any LLM sees it.
+ * 100% data-driven, zero-hardcoding JSONL parser + denoiser + local secret redactor.
+ * Tracks exact byte `endOffset` per turn so batch consumers never drop turns beyond batch size.
  */
 export function parseAndDenoiseTranscript(
   chunk: string,
-  sourceType: TranscriptSourceType,
+  startOffset: number,
+  rawSource: TranscriptSource,
 ): { turns: TranscriptTurn[]; redactedCount: number } {
+  const source = TranscriptSourceSchema.parse(rawSource);
+  const userSet = new Set(source.user_roles.map((r) => r.toLowerCase()));
+  const assistantSet = new Set(source.assistant_roles.map((r) => r.toLowerCase()));
+
   const turns: TranscriptTurn[] = [];
   let redactedCount = 0;
+  let bytePos = startOffset;
 
-  for (const rawLine of chunk.split(/\r?\n/)) {
-    const line = rawLine.trim();
+  // Preserve exact line endings to compute accurate byte offsets
+  const segments = chunk.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  for (const segment of segments) {
+    bytePos += Buffer.byteLength(segment, "utf-8");
+    const line = segment.trim();
     if (!line || !line.startsWith("{")) continue;
+
     let obj: Record<string, unknown>;
     try {
       obj = JSON.parse(line) as Record<string, unknown>;
@@ -174,42 +222,161 @@ export function parseAndDenoiseTranscript(
       continue;
     }
 
-    let role: "user" | "assistant" | null = null;
-    let text = "";
-
-    if (sourceType === "claude_code") {
-      role = normalizeRole(obj.type ?? (obj.message as Record<string, unknown> | undefined)?.role);
-      const msg = obj.message as Record<string, unknown> | undefined;
-      text = extractTextFromContent(msg?.content ?? obj.content ?? obj.text);
-    } else if (sourceType === "codex") {
-      const payload = (obj.payload as Record<string, unknown> | undefined) ?? obj;
-      role = normalizeRole(payload.role ?? obj.role ?? obj.type);
-      text = extractTextFromContent(payload.content ?? payload.text ?? obj.content ?? obj.text);
-    } else if (sourceType === "antigravity") {
-      role = normalizeRole(obj.role ?? obj.author ?? obj.type);
-      text = extractTextFromContent(obj.content ?? obj.text ?? obj.message ?? obj.parts);
-    } else {
-      role = normalizeRole(obj.role ?? obj.type);
-      text = extractTextFromContent(obj.content ?? obj.text);
+    // 1. Skip metadata / injected boilerplate rows
+    if (source.skip_if_truthy.some((p) => Boolean(getByPath(obj, p)))) {
+      continue;
     }
 
+    // 2. Resolve role via declarative `role_paths`
+    let role: "user" | "assistant" | null = null;
+    for (const rp of source.role_paths) {
+      const val = getByPath(obj, rp);
+      if (typeof val !== "string") continue;
+      const low = val.toLowerCase();
+      if (userSet.has(low)) {
+        role = "user";
+        break;
+      }
+      if (assistantSet.has(low)) {
+        role = "assistant";
+        break;
+      }
+    }
     if (!role) continue;
-    // Strip large fenced code blocks (> 600 chars) to save tokens and suppress log dumps
-    const denoised = text
+
+    // 3. Resolve content via declarative `content_paths`
+    let text = "";
+    for (const cp of source.content_paths) {
+      const val = getByPath(obj, cp);
+      const extracted = extractTextFromContent(val);
+      if (extracted.trim().length > 0) {
+        text = extracted;
+        break;
+      }
+    }
+    if (!text) continue;
+
+    // 4. Strip system-injected XML blocks + oversized code dumps
+    const stripped = stripSystemTags(text, source.strip_tags)
       .replace(/```[\s\S]*?```/g, (block) => (block.length > 600 ? "[CODE_BLOCK_OMITTED]" : block))
       .replace(/\s+/g, " ")
       .trim();
 
-    if (denoised.length < 12) continue;
+    if (stripped.length < 12) continue;
 
-    const { cleaned, warnings } = sanitizeText(denoised);
+    // 5. Local secret redaction BEFORE any LLM sees it
+    const { cleaned, warnings } = sanitizeText(stripped);
     if (warnings.length > 0) redactedCount += warnings.length;
 
     turns.push({
       role,
       text: cleaned.length > 1000 ? `${cleaned.slice(0, 1000)}...` : cleaned,
+      endOffset: bytePos,
     });
   }
 
   return { turns, redactedCount };
+}
+
+export const DeclarativeJsonlIngestorPlugin: IngestorPlugin = {
+  name: "declarative-jsonl",
+  discover: discoverTranscriptFiles,
+  readIncremental: readIncrementalChunk,
+  parse: parseAndDenoiseTranscript,
+};
+
+function redactAndTruncateSample(obj: unknown, depth = 0): unknown {
+  if (depth > 4) return "[...]";
+  if (typeof obj === "string") {
+    const { cleaned } = sanitizeText(obj);
+    return cleaned.length > 140 ? `${cleaned.slice(0, 140)}...` : cleaned;
+  }
+  if (Array.isArray(obj)) {
+    return obj.slice(0, 3).map((item) => redactAndTruncateSample(item, depth + 1));
+  }
+  if (obj && typeof obj === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>).slice(0, 12)) {
+      out[k] = redactAndTruncateSample(v, depth + 1);
+    }
+    return out;
+  }
+  return obj;
+}
+
+/**
+ * AI-assisted zero-hardcoding source discovery (`mnemos ingest --discover <dir>`):
+ * Samples up to 8 locally redacted JSONL lines from the newest file under `dirPath`
+ * and asks the LLM to infer a standard declarative `TranscriptSource` config for any AI client.
+ */
+export async function inferTranscriptSourceConfig(
+  dirPath: string,
+  llm?: LLMPort,
+): Promise<{ source: TranscriptSource; sampleFile: string | null; inferredByLLM: boolean }> {
+  const resolved = expandHomePath(dirPath);
+  const files: string[] = [];
+  if (fs.existsSync(resolved)) {
+    const st = fs.statSync(resolved);
+    if (st.isFile()) files.push(resolved);
+    else if (st.isDirectory()) walkFiles(resolved, (fp) => fp.toLowerCase().endsWith(".jsonl"), files);
+  }
+
+  files.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  const sampleFile = files[0] ?? null;
+  const fallbackName = path.basename(resolved) || "custom-client";
+  const detectedPattern =
+    sampleFile && path.basename(sampleFile).toLowerCase() === "transcript.jsonl"
+      ? "transcript.jsonl"
+      : "*.jsonl";
+
+  const defaultSource = TranscriptSourceSchema.parse({
+    name: fallbackName,
+    path: dirPath,
+    file_pattern: detectedPattern,
+  });
+
+  if (!sampleFile || !llm) {
+    return { source: defaultSource, sampleFile, inferredByLLM: false };
+  }
+
+  const { chunk } = readIncrementalChunk(sampleFile, 0, 32 * 1024);
+  const samples: unknown[] = [];
+  for (const line of chunk.split(/\r?\n/)) {
+    if (samples.length >= 8) break;
+    const t = line.trim();
+    if (!t.startsWith("{")) continue;
+    try {
+      samples.push(redactAndTruncateSample(JSON.parse(t)));
+    } catch {
+      // skip invalid json line
+    }
+  }
+
+  if (samples.length === 0) {
+    return { source: defaultSource, sampleFile, inferredByLLM: false };
+  }
+
+  const inferred = await llm.completeJson(
+    [
+      {
+        role: "system",
+        content:
+          "You inspect redacted sample JSONL lines from an AI coding tool's local transcript log and output a declarative TranscriptSource JSON config. " +
+          "Identify dotted field paths for speaker role (`role_paths`), which string values represent the human user (`user_roles`) vs assistant (`assistant_roles`), " +
+          "dotted paths for message text (`content_paths`), boolean metadata flags to skip (`skip_if_truthy`), and XML wrapper tags to strip (`strip_tags`). " +
+          'Return STRICT JSON matching: {"name":"...","path":"...","file_pattern":"*.jsonl","role_paths":[...],"user_roles":[...],"assistant_roles":[...],"content_paths":[...],"skip_if_truthy":[...],"strip_tags":[...]}.',
+      },
+      {
+        role: "user",
+        content: `Directory: ${dirPath}\nSample file basename: ${path.basename(sampleFile)}\nRedacted sample lines:\n${JSON.stringify(samples, null, 2)}`,
+      },
+    ],
+    TranscriptSourceSchema,
+  );
+
+  return {
+    source: TranscriptSourceSchema.parse({ ...inferred, path: dirPath }),
+    sampleFile,
+    inferredByLLM: true,
+  };
 }

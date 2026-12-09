@@ -53,14 +53,27 @@ evolution_service:
   # Auto-promote a proposal after it is independently approved across N distinct evolution runs
   auto_promote_after: 3
 
-# Optional read-only incremental local AI transcript scanner (opt-in, never modifies source logs)
+# Optional read-only incremental local AI transcript scanner (opt-in, 100% declarative — zero hardcoded clients)
+# Run `mnemos ingest --discover <any-agent-log-dir>` to let AI auto-generate a source entry for Claude/Codex/Antigravity/WorkBuddy/etc.
 transcripts:
   enabled: false
   max_sessions_per_run: 5
+  turns_per_batch: 40
   sources:
-    - type: "antigravity"
+    - name: "antigravity"
       path: "~/.gemini/antigravity/brain"
-    - type: "claude_code"
+      file_pattern: "transcript.jsonl"
+    - name: "claude_code"
       path: "~/.claude/projects"
-    - type: "codex"
+      file_pattern: "*.jsonl"
+    - name: "codex"
       path: "~/.codex/sessions"
+      file_pattern: "*.jsonl"
+    # Example custom client (e.g. WorkBuddy) with custom field paths — no code changes required:
+    # - name: "workbuddy"
+    #   path: "~/.workbuddy/sessions"
+    #   file_pattern: "*.jsonl"
+    #   role_paths: ["speaker"]
+    #   user_roles: ["me"]
+    #   assistant_roles: ["bot"]
+    #   content_paths: ["body.markdown"]

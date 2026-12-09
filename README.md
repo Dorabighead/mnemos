@@ -216,9 +216,10 @@ mnemos evolve --once
 # 以守护服务模式定时运行（默认每 60 分钟自动体检知识库并刷新 _INDEX.md）
 mnemos evolve --daemon --interval 60
 
-# 只读增量扫描本地 AI 对话记录（Antigravity / Claude Code / Codex），先本地脱敏再双轨沉淀至草稿与个人原则
-mnemos ingest --dry-run   # 仅预览增量会话与脱敏统计（不消耗 LLM）
-mnemos ingest --limit 5   # 增量收割最多 5 个会话，技术经验进 .mnemos-drafts/，个人偏好喂 DistillerAgent
+# 只读增量扫描本地 AI 对话记录（声明式通用引擎，支持任意客户端如 Antigravity / Claude Code / Codex / WorkBuddy）
+mnemos ingest --discover ~/.workbuddy/sessions  # 让 AI 抽样脱敏后自动推导并输出该工具的数据源配置
+mnemos ingest --dry-run                         # 仅预览增量会话与脱敏统计（不消耗 LLM）
+mnemos ingest --limit 5                         # 分批增量收割最多 5 个会话，技术经验进 .mnemos-drafts/，个人偏好喂 DistillerAgent
 ```
 
 #### 公司 DeepSeek 真实 LLM 冒烟验证

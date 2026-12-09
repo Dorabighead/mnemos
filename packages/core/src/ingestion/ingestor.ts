@@ -8,11 +8,7 @@ import type { LLMPort } from "../ports/index.js";
 import type { StateDB } from "../storage/db.js";
 import { createDraft } from "../storage/drafts.js";
 import { scanVaultAndDrafts } from "../storage/vault.js";
-import {
-  discoverTranscriptFiles,
-  parseAndDenoiseTranscript,
-  readIncrementalChunk,
-} from "./parsers.js";
+import { DeclarativeJsonlIngestorPlugin, type IngestorPlugin } from "./parsers.js";
 
 export interface IngestSummary {
   runId: string | null;
@@ -20,6 +16,7 @@ export interface IngestSummary {
   filesDiscovered: number;
   filesProcessed: number;
   turnsParsed: number;
+  batchesProcessed: number;
   redactedSecrets: number;
   draftIds: string[];
   personalSignals: string[];
@@ -27,11 +24,13 @@ export interface IngestSummary {
 }
 
 /**
- * Incremental, read-only local AI transcript ingestion:
- * 1. Discovers configured client logs (Antigravity / Claude Code / Codex / JSONL)
- * 2. Reads only incremental bytes since `transcript_cursors.byte_offset`
- * 3. Denoises & redacts secrets locally BEFORE calling HarvesterAgent
- * 4. Routes technical findings into `.mnemos-drafts/` and personal signals into `DistillerAgent`
+ * Incremental, read-only local AI transcript ingestion with streaming batch cursors:
+ * 1. Discovers configured sources via pluggable `IngestorPlugin` (default: declarative JSONL)
+ * 2. Reads incremental bytes since `transcript_cursors.byte_offset`
+ * 3. Denoises system tags & redacts secrets locally BEFORE any LLM sees it
+ * 4. Processes ALL parsed turns in `turns_per_batch` (default 40) batches, advancing byte_offset per batch
+ *    so long conversations (>40 turns) are NEVER silently dropped and crashes are resumable
+ * 5. Routes technical findings into `.mnemos-drafts/` and personal signals into `DistillerAgent`
  */
 export async function ingestTranscripts(
   config: MnemosConfig,
@@ -40,6 +39,7 @@ export async function ingestTranscripts(
     llm?: LLMPort;
     dryRun?: boolean;
     maxSessions?: number;
+    plugin?: IngestorPlugin;
     onEvent?: (event: TraceEvent) => void;
   },
 ): Promise<IngestSummary> {
@@ -47,10 +47,13 @@ export async function ingestTranscripts(
   const sources = tCfg?.sources ?? [];
   const dryRun = Boolean(opts?.dryRun);
   const maxSessions = opts?.maxSessions ?? tCfg?.max_sessions_per_run ?? 5;
+  const batchSize = Math.max(1, tCfg?.turns_per_batch ?? 40);
+  const plugin = opts?.plugin ?? DeclarativeJsonlIngestorPlugin;
 
-  const discovered = discoverTranscriptFiles(sources);
+  const discovered = plugin.discover(sources);
   let filesProcessed = 0;
   let turnsParsed = 0;
+  let batchesProcessed = 0;
   let redactedSecrets = 0;
   const draftIds: string[] = [];
   const personalSignals: string[] = [];
@@ -72,10 +75,13 @@ export async function ingestTranscripts(
       continue;
     }
 
-    const { chunk, nextOffset, bytesRead } = readIncrementalChunk(file.filePath, prevOffset);
+    const { chunk, startOffset, nextOffset, bytesRead } = plugin.readIncremental(
+      file.filePath,
+      prevOffset,
+    );
     if (bytesRead === 0) continue;
 
-    const { turns, redactedCount } = parseAndDenoiseTranscript(chunk, file.sourceType);
+    const { turns, redactedCount } = plugin.parse(chunk, startOffset, file.source);
     turnsParsed += turns.length;
     redactedSecrets += redactedCount;
     filesProcessed += 1;
@@ -83,35 +89,44 @@ export async function ingestTranscripts(
     if (dryRun) continue;
 
     if (runtime && turns.length > 0) {
-      const label = `${file.sourceType}:${path.basename(file.filePath)}`;
-      const { output } = await runHarvesterAgent(runtime, tools, label, turns);
+      const label = `${file.sourceName}:${path.basename(file.filePath)}`;
+      for (let i = 0; i < turns.length; i += batchSize) {
+        const batch = turns.slice(i, i + batchSize);
+        const { output } = await runHarvesterAgent(runtime, tools, label, batch);
+        batchesProcessed += 1;
 
-      for (const prop of output.proposals.slice(0, 3)) {
-        try {
-          const created = createDraft(config, {
-            action: "ADD",
-            cardType: prop.cardType,
-            title: prop.title,
-            body: prop.body,
-            tags: prop.tags,
-            provenance: {
-              source: "transcript_harvester",
-              client: file.sourceType,
-              rationale: prop.rationale,
-            },
-          });
-          draftIds.push(created.cardId);
-        } catch {
-          // A-MAC rejected a low-quality proposal; safely skip
+        for (const prop of output.proposals.slice(0, 3)) {
+          try {
+            const created = createDraft(config, {
+              action: "ADD",
+              cardType: prop.cardType,
+              title: prop.title,
+              body: prop.body,
+              tags: prop.tags,
+              provenance: {
+                source: "transcript_harvester",
+                client: file.sourceName,
+                rationale: prop.rationale,
+              },
+            });
+            draftIds.push(created.cardId);
+          } catch {
+            // A-MAC rejected a low-quality proposal; safely skip
+          }
         }
-      }
 
-      for (const sig of output.personalSignals) {
-        if (!personalSignals.includes(sig)) personalSignals.push(sig);
+        for (const sig of output.personalSignals) {
+          if (!personalSignals.includes(sig)) personalSignals.push(sig);
+        }
+
+        // Advance cursor immediately after each completed batch (resumable, zero dropped turns)
+        const batchEndOffset = batch[batch.length - 1]?.endOffset ?? nextOffset;
+        db.upsertTranscriptCursor(file.filePath, file.sourceName, batchEndOffset, file.mtimeMs);
       }
     }
 
-    db.upsertTranscriptCursor(file.filePath, file.sourceType, nextOffset, file.mtimeMs);
+    // Advance past any trailing non-turn/noise lines in the read chunk
+    db.upsertTranscriptCursor(file.filePath, file.sourceName, nextOffset, file.mtimeMs);
   }
 
   if (draftIds.length > 0) {
@@ -131,6 +146,7 @@ export async function ingestTranscripts(
     filesDiscovered: discovered.length,
     filesProcessed,
     turnsParsed,
+    batchesProcessed,
     redactedSecrets,
     draftIds,
     personalSignals,

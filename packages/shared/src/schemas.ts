@@ -111,16 +111,64 @@ export const AIWeaveOutputSchema = z.object({
   relations: z.array(AIWeaveRelationSchema),
 });
 
-export const TranscriptSourceTypeSchema = z.enum(["antigravity", "claude_code", "codex", "jsonl"]);
+export const DEFAULT_ROLE_PATHS = [
+  "source",
+  "role",
+  "message.role",
+  "payload.role",
+  "type",
+  "author",
+] as const;
+
+export const DEFAULT_USER_ROLES = [
+  "user",
+  "human",
+  "USER_EXPLICIT",
+  "USER_INPUT",
+] as const;
+
+export const DEFAULT_ASSISTANT_ROLES = [
+  "assistant",
+  "model",
+  "ai",
+  "MODEL",
+] as const;
+
+export const DEFAULT_CONTENT_PATHS = [
+  "content",
+  "text",
+  "message.content",
+  "payload.content",
+  "payload.text",
+  "parts",
+] as const;
+
+export const DEFAULT_SKIP_IF_TRUTHY = ["isMeta"] as const;
+
+export const DEFAULT_STRIP_TAGS = [
+  "environment_context",
+  "system-reminder",
+  "SYSTEM_MESSAGE",
+  "CONTEXT_SUMMARY",
+] as const;
 
 export const TranscriptSourceSchema = z.object({
-  type: TranscriptSourceTypeSchema,
+  name: z.string().min(1).optional(),
+  type: z.string().min(1).optional(),
   path: z.string().min(1),
+  file_pattern: z.string().default("*.jsonl"),
+  role_paths: z.array(z.string()).default([...DEFAULT_ROLE_PATHS]),
+  user_roles: z.array(z.string()).default([...DEFAULT_USER_ROLES]),
+  assistant_roles: z.array(z.string()).default([...DEFAULT_ASSISTANT_ROLES]),
+  content_paths: z.array(z.string()).default([...DEFAULT_CONTENT_PATHS]),
+  skip_if_truthy: z.array(z.string()).default([...DEFAULT_SKIP_IF_TRUTHY]),
+  strip_tags: z.array(z.string()).default([...DEFAULT_STRIP_TAGS]),
 });
 
 export const TranscriptsConfigSchema = z.object({
   enabled: z.boolean().default(false),
   max_sessions_per_run: z.number().int().min(1).max(50).default(5),
+  turns_per_batch: z.number().int().min(5).max(100).default(40),
   sources: z.array(TranscriptSourceSchema).default([]),
 });
 
@@ -207,7 +255,6 @@ export type GraphNode = z.infer<typeof GraphNodeSchema>;
 export type GraphPayload = z.infer<typeof GraphPayloadSchema>;
 export type SearchHit = z.infer<typeof SearchHitSchema>;
 export type AIWeaveOutput = z.infer<typeof AIWeaveOutputSchema>;
-export type TranscriptSourceType = z.infer<typeof TranscriptSourceTypeSchema>;
 export type TranscriptSource = z.infer<typeof TranscriptSourceSchema>;
 export type TranscriptsConfig = z.infer<typeof TranscriptsConfigSchema>;
 export type MnemosConfig = z.infer<typeof MnemosConfigSchema>;
