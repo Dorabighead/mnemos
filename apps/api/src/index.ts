@@ -17,6 +17,7 @@ import {
   promoteDraftToVault,
   readTraceRun,
   recordCardFeedback,
+  resolveLLMApiKey,
   runEvolutionOnce,
   runMultiAgentEvolution,
   scanVaultAndDrafts,
@@ -256,10 +257,10 @@ export function createApiApp(
 
     const prev = db.getDistillationPage(1, 1).latest;
     const baseMd = prev?.markdown ?? "";
-    const hasApiKey = Boolean(process.env[config.evolution_service.api_key_env]);
+    const resolvedKey = resolveLLMApiKey(config.evolution_service);
 
-    if (hasApiKey) {
-      const llm = new OpenAICompatibleClient(config.evolution_service);
+    if (resolvedKey) {
+      const llm = new OpenAICompatibleClient(config.evolution_service, resolvedKey);
       const distilled = await distillMarkdownWithLLM(llm, baseMd, signal);
       const draft = db.appendDistillationVersion({
         status: "draft",

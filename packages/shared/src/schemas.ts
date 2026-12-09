@@ -140,6 +140,7 @@ export const MnemosConfigSchema = z.object({
       executor: z.enum(["api", "cli_agent"]).default("api"),
       base_url: z.string().default("https://api.deepseek.com/v1"),
       model: z.string().default("deepseek-chat"),
+      api_key: z.string().optional(),
       api_key_env: z.string().default("MNEMOS_LLM_API_KEY"),
       evaluator: z.string().default("builtin"),
       auto_promote_after: z.number().int().min(2).default(3),

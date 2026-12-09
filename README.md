@@ -139,13 +139,21 @@ embedding:                                  # 可选：没装 Ollama 会自动�
   provider: "ollama"
   model: "qwen3-embedding:0.6b"             # 或 bge-m3
 
-evolution_service:                          # 后台 LangGraph 反思与跨会话回归评测服务
-  executor: "api"                           # api（默认）| cli_agent（可选：自动检测 claude -p / codex）
-  base_url: "https://api.deepseek.com/v1"   # executor=api 时生效，兼容任意 OpenAI 协议或本地 Ollama
-  model: "deepseek-chat"
-  api_key_env: "MNEMOS_LLM_API_KEY"
+evolution_service:                          # 后台多智能体自进化与 MemRSI 回归评测服务
+  executor: "api"                           # api（默认）| cli_agent（可选：自动检测 claude / codex）
+  base_url: "https://api.deepseek.com/v1"   # 支持 MNEMOS_LLM_BASE_URL 覆盖；本地 Ollama 免 Key
+  model: "deepseek-chat"                    # 支持 MNEMOS_LLM_MODEL 覆盖
+  api_key_env: "MNEMOS_LLM_API_KEY"         # 注意：这里填的是“环境变量名”，不是 API Key 本身！
+  # api_key: "sk-..."                       # 可选：仅本地 config.yaml（已 gitignore）直填兜底
   evaluator: "builtin"                      # builtin（默认）| agentscope（可选 EvaluatorPort 插件）
+  auto_promote_after: 3                     # 同一提案跨 3 次运行均获批后自动合入原库
 ```
+
+**LLM 配置方式与覆盖优先级**（`系统环境变量 > config.yaml 同目录 .env > config.yaml`）：
+- **推荐方式（`.env`）**：在 `config.yaml` 同目录新建 `.env`（已被 `.gitignore` 忽略），写入 `MNEMOS_LLM_API_KEY=sk-...`（可选追加 `MNEMOS_LLM_BASE_URL`、`MNEMOS_LLM_MODEL`），`pnpm dev` 与 CLI 启动时自动加载且不会覆盖终端已有环境变量；
+- **终端临时覆盖**：PowerShell 中 `$env:MNEMOS_LLM_API_KEY="sk-..."`、`MNEMOS_LLM_BASE_URL`、`MNEMOS_LLM_MODEL` 对主服务与 `pnpm smoke:llm` 统一生效；
+- **本地直填**：可在本地 `config.yaml` 的 `evolution_service.api_key` 直接填写（优先级低于环境变量与 `.env`）；
+- **本地 Ollama 免鉴权**：当 `base_url` 指向 `127.0.0.1` / `localhost`（如 `http://127.0.0.1:11434/v1`）时无需配置 API Key，自动免鉴权放行。
 
 ### Step 2：环境体检、首次扫描与启动独立前后端工作台
 
