@@ -27,7 +27,7 @@ import { startMcpServer } from "@mnemos/mcp";
 export interface CliDeps {
   loadConfig?: () => MnemosConfig;
   startMcp?: (readonly: boolean) => Promise<void>;
-  startUi?: (config: MnemosConfig, db: StateDB) => { port: number; url: string };
+  startUi?: (config: MnemosConfig, db: StateDB) => { port: number; url: string; uiHosted?: boolean };
 }
 
 export async function runCli(argv: string[], deps?: CliDeps): Promise<unknown> {
@@ -87,7 +87,10 @@ export async function runCli(argv: string[], deps?: CliDeps): Promise<unknown> {
     return {
       command: "ui",
       apiUrl: srv.url,
-      webHint: "Web UI dev server: http://127.0.0.1:5173 (run `pnpm dev` to start both API & Web)",
+      uiHosted: Boolean(srv.uiHosted),
+      webHint: srv.uiHosted
+        ? `Open ${srv.url} directly in your browser`
+        : `Web dist not built yet. Run \`pnpm build\` then \`mnemos ui\`, or use \`pnpm dev\` (http://127.0.0.1:5173)`,
     };
   }
 

@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
@@ -11,6 +13,7 @@ import {
   createLLMClient,
   discardDraft,
   distillMarkdownWithLLM,
+  ensureInside,
   findShortestPath,
   listTraceRuns,
   loadConfig,
@@ -53,10 +56,33 @@ export function isLocalHostHeader(host: string | undefined, requestUrl: string):
   }
 }
 
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+export function resolveDefaultWebDistDir(): string | null {
+  const candidates = [
+    path.resolve(import.meta.dirname, "..", "..", "web", "dist"),
+    path.resolve(process.cwd(), "apps", "web", "dist"),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, "index.html"))) return dir;
+  }
+  return null;
+}
+
 export function createApiApp(
   config: MnemosConfig,
   db: StateDB,
-  opts?: { enableWatcher?: boolean },
+  opts?: { enableWatcher?: boolean; webDistDir?: string | null },
 ): Hono {
   const app = new Hono();
   const sseListeners = new Set<(event: string, data: string) => void>();
@@ -356,16 +382,54 @@ export function createApiApp(
     return c.json({ wovenCards: targets.length, addedEdges: added });
   });
 
+  // Host built frontend static assets (apps/web/dist) so `mnemos ui` works standalone without Vite
+  const webDist = opts?.webDistDir === undefined ? resolveDefaultWebDistDir() : opts.webDistDir;
+  if (webDist && fs.existsSync(path.join(webDist, "index.html"))) {
+    const resolvedRoot = path.resolve(webDist);
+    const indexPath = path.join(resolvedRoot, "index.html");
+    app.get("*", (c) => {
+      if (c.req.path.startsWith("/api/")) {
+        return c.json({ error: "Not found" }, 404);
+      }
+      const reqRel = c.req.path.replace(/^\/+/, "");
+      let target = indexPath;
+      if (reqRel && !reqRel.includes("..")) {
+        try {
+          const candidate = ensureInside(resolvedRoot, path.join(resolvedRoot, reqRel));
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            target = candidate;
+          }
+        } catch {
+          return c.text("Forbidden", 403);
+        }
+      } else if (reqRel.includes("..")) {
+        return c.text("Forbidden", 403);
+      }
+      const ext = path.extname(target).toLowerCase();
+      const mime = MIME_TYPES[ext] ?? "application/octet-stream";
+      const data = fs.readFileSync(target);
+      return c.body(data, 200, { "Content-Type": mime });
+    });
+  }
+
   return app;
 }
 
-export function startApiServer(config: MnemosConfig, db: StateDB, enableWatcher = true): { port: number; url: string } {
-  const app = createApiApp(config, db, { enableWatcher });
+export function startApiServer(
+  config: MnemosConfig,
+  db: StateDB,
+  enableWatcher = true,
+): { port: number; url: string; uiHosted: boolean } {
+  const webDist = resolveDefaultWebDistDir();
+  const app = createApiApp(config, db, { enableWatcher, webDistDir: webDist });
   const port = config.graph.port;
   const url = `http://127.0.0.1:${port}`;
-  console.log(`mnemos-api listening on ${url} (watcher + SSE ${enableWatcher ? "enabled" : "disabled"})`);
+  const uiHosted = Boolean(webDist);
+  console.log(
+    `mnemos-api listening on ${url} (watcher + SSE ${enableWatcher ? "enabled" : "disabled"}, web UI ${uiHosted ? "hosted" : "not built — run pnpm build or pnpm dev"})`,
+  );
   serve({ fetch: app.fetch, hostname: "127.0.0.1", port });
-  return { port, url };
+  return { port, url, uiHosted };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

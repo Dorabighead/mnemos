@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { MnemosConfig } from "@mnemos/shared";
 import { loadConfig } from "../src/config/index.js";
-import { createLLMClient } from "../src/evolution/cli-agent-client.js";
+import { CliAgentClient, createLLMClient } from "../src/evolution/cli-agent-client.js";
 import {
   LLMHttpError,
   OpenAICompatibleClient,
@@ -218,5 +218,39 @@ describe("OpenAICompatibleClient robustness (T17)", () => {
       if (prevSys === undefined) delete process.env.MNEMOS_EXISTING_SYS;
       else process.env.MNEMOS_EXISTING_SYS = prevSys;
     }
+  });
+
+  it("CliAgentClient detects .cmd on win32 and passes multi-line prompts via stdin instead of argv", async () => {
+    const probed: string[] = [];
+    const spec = CliAgentClient.detectBinary("win32", (file) => {
+      probed.push(file);
+      if (file === "codex.cmd") return "codex 1.0.0";
+      throw new Error("ENOENT");
+    });
+    expect(probed[0]).toBe("claude.cmd");
+    expect(spec).toEqual({ kind: "codex", command: "codex.cmd", useShell: true });
+
+    let seenArgs: readonly string[] = [];
+    let seenInput: string | undefined;
+    let seenShell: boolean | undefined;
+    const client = new CliAgentClient(spec, (_file, args, opts) => {
+      seenArgs = args;
+      seenInput = opts.input;
+      seenShell = opts.shell;
+      return 'Prose prefix\n{"ok": true}\n';
+    });
+
+    const res = await client.completeJson(
+      [
+        { role: "system", content: 'Line 1 with "quotes"' },
+        { role: "user", content: "Line 2\nLine 3" },
+      ],
+      TestSchema,
+    );
+    expect(res.ok).toBe(true);
+    expect(seenArgs).toEqual(["exec", "-"]);
+    expect(seenInput).toContain('Line 1 with "quotes"');
+    expect(seenInput).toContain("Line 2\nLine 3");
+    expect(seenShell).toBe(true);
   });
 });
